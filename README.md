@@ -3,7 +3,7 @@
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![aiogram](https://img.shields.io/badge/aiogram-3.x-2CA5E0)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
-![Tests](https://github.com/<your-github-user>/deye-bot/actions/workflows/tests.yml/badge.svg)
+![Tests](https://github.com/bbrokersha/deye-bot/actions/workflows/tests.yml/badge.svg)
 
 A Telegram bot that monitors a **Deye hybrid inverter with a battery** through the
 official **Deye Cloud OpenAPI**. Press a button anywhere in the world and see the
@@ -144,7 +144,7 @@ never commit it.
 Requires Python 3.11+.
 
 ```bash
-git clone https://github.com/<your-github-user>/deye-bot.git
+git clone https://github.com/bbrokersha/deye-bot.git
 cd deye-bot
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
@@ -174,7 +174,7 @@ Always-on tasks need a paid account. One task is enough.
 1. **Clone.** Open a **Bash console** (Dashboard → Consoles → Bash):
 
    ```bash
-   git clone https://github.com/<your-github-user>/deye-bot.git ~/deye-bot
+   git clone https://github.com/bbrokersha/deye-bot.git ~/deye-bot
    ```
 
 2. **Virtualenv and dependencies:**
