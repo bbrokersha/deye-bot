@@ -102,6 +102,17 @@ def _parse_chat_ids(raw: str) -> frozenset[int]:
     return frozenset(ids)
 
 
+def _parse_base_url() -> str:
+    url = (os.getenv("DEYE_BASE_URL", "").strip() or DEFAULT_BASE_URL).rstrip("/")
+    # A common mistake is pasting the developer portal address instead of the API one.
+    if "://developer.deyecloud.com" in url or not url.endswith("/v1.0"):
+        raise ConfigError(
+            f"DEYE_BASE_URL looks wrong: {url!r}. Use the API address of your region, "
+            f"e.g. {DEFAULT_BASE_URL} (Europe) or https://us1-developer.deyecloud.com/v1.0 (US)"
+        )
+    return url
+
+
 def load_deye_credentials() -> DeyeCredentials:
     """Only the Deye Cloud part of the settings (used by the probe script)."""
     return DeyeCredentials(
@@ -109,7 +120,7 @@ def load_deye_credentials() -> DeyeCredentials:
         app_secret=_require("DEYE_APP_SECRET"),
         email=_require("DEYE_EMAIL"),
         password=_require("DEYE_PASSWORD"),
-        base_url=(os.getenv("DEYE_BASE_URL", "").strip() or DEFAULT_BASE_URL).rstrip("/"),
+        base_url=_parse_base_url(),
     )
 
 

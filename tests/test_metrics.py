@@ -57,3 +57,18 @@ def test_ups_load_detection_and_units() -> None:
     assert m.ups_load_watts(snap) == 350.0
     assert m.ups_load_watts(snap, key="UPS Load L1 Power") == 100.0
     assert m.ups_load_watts(make_snapshot()) is None
+
+
+def test_real_station_shape_with_null_purchase_power() -> None:
+    """Shape seen on a real single-phase Deye hybrid (values from a probe run)."""
+    snap = make_snapshot(
+        {"GridFrequency": ("49.96", "Hz"), "UPSLoadPower": ("945", "W"), "GridRelayStatus": ("Pull-in", None)},
+        battery_soc=100.0, battery_power=-25.0, charge_power=None, discharge_power=None,
+        consumption_power=945.0, purchase_power=None, wire_power=1006.0, grid_power=None,
+    )
+    assert m.grid_import_watts(snap) == 1006.0
+    assert m.grid_status(snap).state == "on"
+    assert m.ups_load_watts(snap) == 945.0
+    assert m.battery_flow(snap) == m.BatteryFlow("charging", 25.0)
+    # Exporting shows as zero import.
+    assert m.grid_import_watts(make_snapshot(wire_power=-300.0)) == 0.0

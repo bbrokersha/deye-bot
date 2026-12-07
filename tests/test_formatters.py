@@ -38,7 +38,7 @@ def test_render_battery_flags_stale_data() -> None:
 
 def test_render_grid() -> None:
     on = f.render_grid(make_snapshot({"Grid Frequency": ("50", "Hz")}, purchase_power=1200.0), OPTS, NOW)
-    assert "✅ є" in on and "1,25" not in on and "1,20 кВт" in on and "50,0 Гц" in on
+    assert "✅ є" in on and "1,25" not in on and "1,20 кВт" in on and "Частота мережі: 50,00 Гц" in on
     unknown = f.render_grid(make_snapshot(purchase_power=0.0), OPTS, NOW)
     assert "❔ невідомо" in unknown and "не вдалося" in unknown
 

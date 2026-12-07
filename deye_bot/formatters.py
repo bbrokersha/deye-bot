@@ -131,7 +131,8 @@ def format_point(point: DataPoint) -> str:
     units = {"hz": "Гц", "v": "В", "w": "Вт", "kw": "кВт"}
     unit = units.get((point.unit or "").strip().lower(), point.unit or "")
     value = point.number
-    shown = _decimal(value, 1) if value is not None else point.value
+    digits = 2 if unit == "Гц" else 1
+    shown = _decimal(value, digits) if value is not None else point.value
     return f"{shown} {unit}".strip()
 
 
@@ -203,9 +204,11 @@ def render_grid(snapshot: Snapshot, opts: DisplayOptions, now: datetime | None =
     status = metrics.grid_status(snapshot, opts.grid_signal_key)
     lines = ["⚡ <b>Мережа</b>", "", f"Світло: <b>{grid_label(status)}</b>"]
     if status.point is not None:
-        key = html.escape(status.point.key)
-        lines.append(f"Показник інвертора «{key}»: {format_point(status.point)}")
-    lines.append(f"Беремо з мережі: <b>{format_power(snapshot.purchase_power)}</b>")
+        unit = (status.point.unit or "").strip().lower()
+        label = {"hz": "Частота мережі", "v": "Напруга мережі"}.get(unit)
+        label = label or f"Показник інвертора «{html.escape(status.point.key)}»"
+        lines.append(f"{label}: {format_point(status.point)}")
+    lines.append(f"Беремо з мережі: <b>{format_power(metrics.grid_import_watts(snapshot))}</b>")
     if status.state == "unknown":
         lines += [
             "",
@@ -226,8 +229,9 @@ def render_load(snapshot: Snapshot, opts: DisplayOptions, now: datetime | None =
     lines.append(f"З них UPS/backup-вихід: {format_power(ups)}")
 
     sources = []
-    if (snapshot.purchase_power or 0) > metrics.IDLE_POWER_W:
-        sources.append(f"• мережа: {format_power(snapshot.purchase_power)}")
+    grid_in = metrics.grid_import_watts(snapshot)
+    if (grid_in or 0) > metrics.IDLE_POWER_W:
+        sources.append(f"• мережа: {format_power(grid_in)}")
     flow = metrics.battery_flow(snapshot)
     if flow.state == "discharging":
         sources.append(f"• батарея: {format_power(flow.power_w)}")
@@ -253,7 +257,7 @@ def render_all(snapshot: Snapshot, opts: DisplayOptions, now: datetime | None = 
         f"⚡ Світло: <b>{grid_label(status)}</b>",
         f"🔋 Батарея: {battery_summary(snapshot, opts)}",
         f"🏠 Будинок: {load}",
-        f"🔌 З мережі: {format_power(snapshot.purchase_power)}",
+        f"🔌 З мережі: {format_power(metrics.grid_import_watts(snapshot))}",
     ]
     if (snapshot.generation_power or 0) > metrics.IDLE_POWER_W:
         lines.append(f"☀️ Сонце: {format_power(snapshot.generation_power)}")

@@ -92,6 +92,7 @@ deye_bot/
   storage.py       JSON state with atomic writes
   tg.py            Telegram helpers (safe edit, broadcast)
   probe.py         prints raw API responses with personal data masked
+  setup_env.py     interactive .env wizard
   main.py          entry point
 tests/             pytest, Deye API mocked with respx
 ```
@@ -122,6 +123,13 @@ An `auth invalid appId` error usually means the app was created in another regio
 
 Copy `.env.example` to `.env` and fill it in. `.env` is in `.gitignore`;
 never commit it.
+
+The easiest way is the interactive wizard: it asks for each value in the terminal
+(secrets are typed hidden) and writes `.env` readable only by you:
+
+```bash
+.venv/bin/python -m deye_bot.setup_env
+```
 
 | Variable | Required | Default | Meaning |
 |---|---|---|---|

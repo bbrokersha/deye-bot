@@ -112,6 +112,19 @@ def _find_point(
     return matches[0] if matches else None
 
 
+def grid_import_watts(snapshot: Snapshot) -> float | None:
+    """Power drawn from the grid, W.
+
+    `purchasePower` is null on some stations; then the net grid power
+    `wirePower` is used (positive = import, matches the inverter's TotalGridPower).
+    """
+    if snapshot.purchase_power is not None:
+        return snapshot.purchase_power
+    if snapshot.wire_power is not None:
+        return max(snapshot.wire_power, 0.0)
+    return None
+
+
 GridState = Literal["on", "off", "unknown"]
 
 
@@ -143,7 +156,7 @@ def grid_status(snapshot: Snapshot, signal_key: str | None = None) -> GridStatus
         limit = GRID_MIN_FREQUENCY_HZ if unit == "hz" else GRID_MIN_VOLTAGE_V
         return GridStatus("on" if point.number > limit else "off", point)
 
-    if (snapshot.purchase_power or 0.0) > GRID_IMPORT_PROOF_W:
+    if (grid_import_watts(snapshot) or 0.0) > GRID_IMPORT_PROOF_W:
         return GridStatus("on")
     return GridStatus("unknown")
 
