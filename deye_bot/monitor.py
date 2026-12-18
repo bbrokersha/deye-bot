@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
@@ -13,7 +13,17 @@ from aiogram.exceptions import TelegramAPIError
 from deye_bot import formatters, keyboards, metrics
 from deye_bot.config import Settings
 from deye_bot.deye_client import DeyeClient, DeyeError, Snapshot
-from deye_bot.storage import LiveSession, Storage
+from deye_bot.outage_schedule import (
+    Schedule,
+    ScheduleClient,
+    Slot,
+    local_date,
+    power_expected,
+    refresh_schedule,
+    timeline,
+    to_utc,
+)
+from deye_bot.storage import LiveSession, OutageNotified, Storage
 from deye_bot.tg import MessageGone, broadcast, edit_message
 
 log = logging.getLogger(__name__)
@@ -122,18 +132,30 @@ class Monitor:
         previous = state.grid_on
         state.grid_on = is_on
 
+        # Judged by the time of the inverter data, which reaches the cloud with a delay.
+        group = self._settings.outage_group
+        expected = power_expected(state.schedule, self._settings.timezone, at) if group else None
+        fresh = now - at < timedelta(minutes=self._settings.stale_alert_minutes)
+        off_schedule = not is_on and expected is True and fresh
+        report = off_schedule and not state.off_schedule
+        # An unknown schedule (None) neither raises nor clears the flag.
+        if is_on or expected is False:
+            state.off_schedule = False
+        elif off_schedule:
+            state.off_schedule = True
+
         if previous is None:
             # First reading (fresh install): remember it, but do not notify.
             state.grid_off_since = None if is_on else at
-            return []
-        if previous == is_on:
-            return []
+        if previous is None or previous == is_on:
+            # Already off: e.g. the planned outage has ended but the power is not back.
+            return [formatters.notify_off_schedule(state.grid_off_since, self._opts, now)] if report else []
         if is_on:
             text = formatters.notify_grid_on(snapshot, self._opts, at, state.grid_off_since)
             state.grid_off_since = None
         else:
             state.grid_off_since = at
-            text = formatters.notify_grid_off(snapshot, self._opts, at)
+            text = formatters.notify_grid_off(snapshot, self._opts, at, report)
         log.info("Grid is now %s", "on" if is_on else "off")
         return [text]
 
@@ -157,6 +179,106 @@ def make_broadcaster(bot: Bot, chat_ids: frozenset[int]) -> Callable[[str], Awai
         await broadcast(bot, chat_ids, text)
 
     return send
+
+
+# --------------------------------------------------------------------------- #
+# Outage schedule
+# --------------------------------------------------------------------------- #
+
+
+class ScheduleMonitor:
+    """Keeps the outage schedule fresh, sends reminders and schedule changes."""
+
+    def __init__(
+        self,
+        client: ScheduleClient | None,
+        storage: Storage,
+        settings: Settings,
+        send: Callable[[str], Awaitable[None]],
+        clock: Callable[[], datetime] = utcnow,
+    ) -> None:
+        self._client = client  # None = OUTAGE_GROUP is not set
+        self._storage = storage
+        self._settings = settings
+        self._send = send
+        self._clock = clock
+        self._opts = formatters.DisplayOptions.from_settings(settings)
+        self._lock = asyncio.Lock()
+
+    async def run(self) -> None:
+        if self._client is not None:
+            # Every minute, so reminders come on time; the sources are asked every 10 minutes.
+            await _run_forever("Schedule monitor", 60, self.check_once)
+
+    async def update(self) -> Schedule | None:
+        """The current schedule, downloaded again if older than 10 minutes."""
+        group = self._settings.outage_group
+        if self._client is None or group is None:
+            return None
+        async with self._lock:
+            state = self._storage.state
+            schedule = await refresh_schedule(
+                state.schedule, self._client, group, self._settings.timezone, self._clock()
+            )
+            if schedule is not state.schedule:
+                state.schedule = schedule
+                self._storage.save()
+        return schedule
+
+    async def check_once(self) -> None:
+        await self.update()
+        before = self._storage.state.outage_notified
+        messages = self.evaluate(self._clock())
+        if self._storage.state.outage_notified != before:
+            self._storage.save()
+        for text in messages:
+            await self._send(text)
+
+    def evaluate(self, now: datetime) -> list[str]:
+        """Reminders and schedule changes to send now; updates what was announced."""
+        state, tz = self._storage.state, self._settings.timezone
+        schedule = state.schedule
+        if schedule is None or schedule.group != self._settings.outage_group:
+            return []
+        known = state.outage_notified
+        first_run = known is None or known.group != schedule.group
+        if known is None or first_run:
+            known = OutageNotified(schedule.group)
+        messages: list[str] = []
+
+        # New or changed schedule. Past hours do not matter: compare only what is ahead.
+        def ahead(day: date, slots: tuple[Slot, ...]) -> list[tuple[datetime, datetime]]:
+            ends = ((to_utc(day, a, tz), to_utc(day, b, tz)) for a, b in slots)
+            return [(max(start, now), end) for start, end in ends if end > now]
+
+        today = local_date(now, tz)
+        days: dict[date, tuple[Slot, ...]] = {}
+        for day in (today, today + timedelta(days=1)):
+            before = known.days.get(day)
+            item = schedule.days.get(day)
+            if item is None:
+                if before is not None:
+                    days[day] = before
+                continue
+            days[day] = item.slots
+            if first_run:
+                continue  # a fresh install: remember, do not notify
+            if before is None or ahead(day, before) != ahead(day, item.slots):
+                messages.append(formatters.notify_schedule(schedule, day, before, self._opts, now))
+
+        # Reminders, once per outage start and end.
+        soon = now + timedelta(minutes=self._settings.outage_notify_before_min)
+        off_for, on_for = known.off_for, known.on_for
+        for outage in timeline(schedule.days, tz):
+            if now < outage.start <= soon and off_for != outage.start:
+                off_for = outage.start
+                messages.append(formatters.notify_before_off(schedule, outage, self._opts, now))
+            if outage.start <= now < outage.end <= soon and on_for != outage.end:
+                on_for = outage.end
+                messages.append(formatters.notify_before_on(schedule, outage, self._opts, now))
+
+        state.outage_notified = OutageNotified(schedule.group, days, off_for, on_for)
+        return messages
 
 
 # --------------------------------------------------------------------------- #
@@ -197,7 +319,7 @@ class LiveUpdater:
             if snapshot is None:
                 return formatters.render_error(exc)
             log.warning("Live: using last known data: %s", exc)
-        return formatters.render_live(snapshot, self._opts)
+        return formatters.render_live(snapshot, self._opts, schedule=self._storage.state.schedule)
 
     async def start(self, chat_id: int) -> None:
         """Send a new live message (replacing a previous live session in this chat)."""
@@ -215,7 +337,8 @@ class LiveUpdater:
         self._storage.save()
 
         snapshot = self._deye.last_snapshot
-        text = formatters.render_all(snapshot, self._opts) if snapshot else "Live"
+        schedule = self._storage.state.schedule
+        text = formatters.render_all(snapshot, self._opts, schedule=schedule) if snapshot else "Live"
         try:
             await edit_message(self._bot, chat_id, session.message_id, f"{text}\n\n{note}")
         except (MessageGone, TelegramAPIError) as exc:

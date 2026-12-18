@@ -11,8 +11,14 @@ battery level, whether the grid is up and how much the house consumes. The bot
 also notifies you on its own when the power goes out or comes back and when the
 battery runs low.
 
-Built to run 24/7 as a single always-on task on [PythonAnywhere](https://www.pythonanywhere.com):
-long polling, no webhooks, no local access to the inverter needed.
+Two ways to run it, same features and texts:
+
+- **Python** (`deye_bot/`, aiogram 3): long polling, runs anywhere with Python,
+  e.g. as an always-on task on [PythonAnywhere](https://www.pythonanywhere.com).
+- **Cloudflare Workers** (`worker/`, TypeScript): webhook + a cron trigger every
+  minute, state in D1. Fits in the free plan, nothing to keep running.
+
+No local access to the inverter is needed in either case.
 
 The bot's interface is in Ukrainian.
 
@@ -36,12 +42,18 @@ _Screenshots coming soon._
   - Grid: is there power from the grid, how much is imported.
   - Load: house consumption including the UPS/backup output.
   - Every message shows when the cloud last received data, and warns if it is stale.
+- **Planned outages** (🗓 Schedule, `/schedule`; Lviv region only): outages of your
+  group for today and tomorrow, time left until the next switch, the source and its
+  update time. The next outage is also shown in the summary.
 - **`/live`**: one message that refreshes every minute; `/stop` (or the button) turns it off.
   It switches itself off after 2 hours to protect the API quota, and survives bot restarts.
 - **Notifications** (checked every 3 minutes):
   - grid power lost / restored (with the outage duration);
   - battery below a threshold, 30% by default, changed with `/threshold 25`;
-  - no data from the inverter for 15+ minutes (e.g. the router lost power too).
+  - no data from the inverter for 15+ minutes (e.g. the router lost power too);
+  - 30 minutes before a planned outage and before the power is due back;
+  - the schedule of your group changed, or tomorrow's schedule was published;
+  - "off schedule": the grid is down although the schedule says it should be up.
 
   Each event is sent once. The last state is stored in a JSON file, so a restart
   does not repeat or miss alerts.
@@ -78,12 +90,30 @@ Deye Cloud endpoints used:
 | `POST /v1.0/device/latest` | each poll | inverter measure points: grid frequency/voltage, UPS load |
 | `POST /v1.0/device/measurePoints` | probe script only | list of keys your inverter reports |
 
+### Outage schedule
+
+| Source | Official | Used |
+|---|---|---|
+| [poweron.loe.lviv.ua](https://poweron.loe.lviv.ua/) backend, `api.loe.lviv.ua/api/menu_items/238` (today) and `/256` (tomorrow) | yes, but undocumented | first |
+| [OE_OUTAGE_DATA](https://github.com/yaroslav2901/OE_OUTAGE_DATA), a volunteer mirror on GitHub | no | when the official one fails or changes its format |
+
+- Both are checked every 10 minutes at most. The bot always names the source and
+  the time of the schedule.
+- If both fail, the last saved schedule is shown with a warning. An answer the parser
+  does not understand counts as a failure, it is never guessed.
+- The operator often reissues a schedule without changes. The bot writes only when
+  the upcoming hours of your group are different.
+- The "off schedule" check uses the time of the inverter data and allows 10 minutes
+  around every switch.
+- The schedule covers planned hourly outages only, not emergency ones.
+
 ## Project structure
 
 ```
 deye_bot/
   config.py        settings from .env, validation
   deye_client.py   Deye Cloud client: auth, token refresh, retries, cache
+  outage_schedule.py  planned outages: sources, parsers, fallback, time math
   metrics.py       battery flow, runtime estimate, grid and UPS detection
   formatters.py    message texts
   keyboards.py     inline keyboards
@@ -95,6 +125,17 @@ deye_bot/
   setup_env.py     interactive .env wizard
   main.py          entry point
 tests/             pytest, Deye API mocked with respx
+
+worker/            the same bot for Cloudflare Workers (TypeScript)
+  src/index.ts     fetch (Telegram webhook) and scheduled (cron) handlers
+  src/deye.ts      Deye Cloud client, token and station cached in D1
+  src/outage.ts    planned outages: sources, parsers, fallback
+  src/monitor.ts   notifications and /live
+  src/handlers.ts  commands, buttons, chat whitelist
+  src/state.ts     state in a D1 key-value table
+  src/format.ts    message texts
+  scripts/         upload secrets from .env, set the webhook
+  test/            Vitest, Deye and Telegram faked
 ```
 
 ## Setup
@@ -140,6 +181,8 @@ The easiest way is the interactive wizard: it asks for each value in the termina
 | `ALLOWED_CHAT_IDS` | yes | | comma-separated chat ids allowed to use the bot |
 | `BATTERY_CAPACITY_KWH` | no | `5.12` | usable battery capacity |
 | `LOW_BATTERY_THRESHOLD` | no | `30` | low battery alert, % (`/threshold` overrides it) |
+| `OUTAGE_GROUP` | no | off | your Lvivoblenergo outage group, `1.1` to `6.2` |
+| `OUTAGE_NOTIFY_BEFORE_MIN` | no | `30` | reminder before a planned switch, minutes |
 | `TZ_NAME` | no | `Europe/Kyiv` | time zone for displayed times |
 | `MONITOR_INTERVAL_SECONDS` | no | `180` | notification check interval |
 | `LIVE_MAX_MINUTES` | no | `120` | `/live` switches off after this |
@@ -245,6 +288,46 @@ again, restores notification state and `/live` sessions from `data/state.json`,
 and does not repeat notifications that were already sent. Unrecoverable errors
 (invalid token, broken `.env`) are written to the log with a clear message.
 
+## Deploy to Cloudflare Workers
+
+The `worker/` folder is a port of the bot to [Cloudflare Workers](https://workers.cloudflare.com).
+Telegram sends updates to the Worker through a webhook; a cron trigger runs every
+minute to refresh `/live` messages and, every `MONITOR_EVERY_MINUTES` (3 by default),
+to check for notifications. State, the Deye token and the station id are kept in a
+[D1](https://developers.cloudflare.com/d1/) database that Wrangler creates on the
+first deploy. Everything fits in the free plan.
+
+Requirements: Node.js 20+, a Cloudflare account, and a filled `.env` in the project
+root (see [Configuration](#3-configuration)); the scripts read secrets from it.
+
+```bash
+cd worker
+npm install
+npx wrangler login          # opens the browser once
+npm run deploy              # creates the D1 database and prints the Worker URL
+npm run secrets             # uploads the secrets from ../.env
+npm run webhook https://deye-bot.<your-subdomain>.workers.dev
+```
+
+Stop the Python bot first: Telegram delivers updates either by webhook or by long
+polling, not both. `npm run webhook delete` switches back.
+
+Settings that are not secret (battery capacity, threshold, time zone, intervals)
+live in `[vars]` in [worker/wrangler.toml](worker/wrangler.toml); change them and run
+`npm run deploy` again. `DEYE_BASE_URL` there must match your region.
+`OUTAGE_GROUP` and `OUTAGE_NOTIFY_BEFORE_MIN` are taken from `.env` by `npm run secrets`,
+so your outage group does not end up in the repository.
+
+Useful commands:
+
+```bash
+npx wrangler tail           # live logs
+npm run webhook info        # webhook status and last delivery error
+```
+
+The webhook is protected by Telegram's secret token header: the Worker derives it
+from the bot token and rejects requests without it.
+
 ## Tests
 
 ```bash
@@ -256,10 +339,21 @@ The Deye Cloud API is mocked with [respx](https://lundberg.github.io/respx/), an
 Telegram with a fake session that runs updates through the real aiogram Dispatcher.
 Covered: login and token re-use, re-login on an expired or rejected token, retries
 on timeouts and 5xx, cache TTL, API errors; notification logic across restarts;
-`/live`; the chat whitelist; message texts.
+`/live`; the chat whitelist; message texts; outage schedule parsers on saved real
+responses (`tests/fixtures/outage/`, shared with the Worker), fallback and reminders.
+
+The Worker has its own suite:
+
+```bash
+cd worker
+npm test
+npm run typecheck
+```
 
 ## Notes and limitations
 
+- The outage schedule works only for Lvivoblenergo (Lviv and the region). Its API is
+  undocumented and may change without notice.
 - The bot reads only what Deye Cloud has. If the inverter or its Wi-Fi logger has
   no internet (for example, the router is not on a UPS), the cloud stops updating
   and the bot reports stale data instead of a definite outage.

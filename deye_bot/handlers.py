@@ -15,7 +15,7 @@ from deye_bot import formatters, keyboards
 from deye_bot.config import Settings
 from deye_bot.deye_client import DeyeClient, DeyeError
 from deye_bot.keyboards import VIEW_BUTTONS, LiveStop, Nav
-from deye_bot.monitor import LiveUpdater, Monitor
+from deye_bot.monitor import LiveUpdater, Monitor, ScheduleMonitor
 from deye_bot.storage import Storage
 from deye_bot.tg import MessageGone, edit_message
 
@@ -56,14 +56,24 @@ class AllowedChatsMiddleware(BaseMiddleware):
 # --------------------------------------------------------------------------- #
 
 
-async def render_view(view: str, deye: DeyeClient, settings: Settings) -> str:
+async def render_view(
+    view: str, deye: DeyeClient, settings: Settings, storage: Storage, outages: ScheduleMonitor
+) -> str:
     """Fetch data (cached) and build the text for a view. Never raises on cloud errors."""
+    opts = formatters.DisplayOptions.from_settings(settings)
+    schedule = await outages.update() if view in ("schedule", "all") else None  # cached for 10 minutes
+    if view == "schedule":
+        if schedule is None:
+            return "Графік не налаштовано: вкажіть OUTAGE_GROUP у файлі .env"
+        return formatters.render_schedule(schedule, opts, off_schedule=storage.state.off_schedule)
     try:
         snapshot = await deye.get_snapshot()
     except Exception as exc:  # the bot must answer even if the cloud is down
         log.warning("Could not fetch Deye data: %s", exc, exc_info=not isinstance(exc, DeyeError))
         return formatters.render_error(exc)
-    return formatters.VIEWS[view](snapshot, formatters.DisplayOptions.from_settings(settings))
+    if view == "all":
+        return formatters.render_all(snapshot, opts, schedule=schedule)
+    return formatters.VIEWS[view](snapshot, opts)
 
 
 async def safe_answer(callback: CallbackQuery, text: str | None = None) -> None:
@@ -79,30 +89,38 @@ async def safe_answer(callback: CallbackQuery, text: str | None = None) -> None:
 # --------------------------------------------------------------------------- #
 
 
-async def cmd_start(message: Message) -> None:
-    await message.answer(formatters.MAIN_MENU_TEXT, reply_markup=keyboards.main_menu())
+async def cmd_start(message: Message, settings: Settings) -> None:
+    menu = keyboards.main_menu(with_schedule=settings.outage_group is not None)
+    await message.answer(formatters.MAIN_MENU_TEXT, reply_markup=menu)
 
 
 async def cmd_help(message: Message) -> None:
     await message.answer(formatters.HELP_TEXT)
 
 
-async def cmd_view(message: Message, command: CommandObject, deye: DeyeClient, settings: Settings) -> None:
+async def cmd_view(
+    message: Message,
+    command: CommandObject,
+    deye: DeyeClient,
+    settings: Settings,
+    storage: Storage,
+    outages: ScheduleMonitor,
+) -> None:
     view = command.command.lower()
-    text = await render_view(view, deye, settings)
+    text = await render_view(view, deye, settings, storage, outages)
     await message.answer(text, reply_markup=keyboards.view_menu(view))
 
 
-async def on_menu(callback: CallbackQuery, bot: Bot) -> None:
+async def on_menu(callback: CallbackQuery, bot: Bot, settings: Settings) -> None:
+    menu = keyboards.main_menu(with_schedule=settings.outage_group is not None)
     if isinstance(callback.message, Message):
         try:
             await edit_message(
                 bot, callback.message.chat.id, callback.message.message_id,
-                formatters.MAIN_MENU_TEXT, keyboards.main_menu(),
+                formatters.MAIN_MENU_TEXT, menu,
             )
         except MessageGone:
-            await bot.send_message(callback.message.chat.id, formatters.MAIN_MENU_TEXT,
-                                   reply_markup=keyboards.main_menu())
+            await bot.send_message(callback.message.chat.id, formatters.MAIN_MENU_TEXT, reply_markup=menu)
     await safe_answer(callback)
 
 
@@ -112,9 +130,11 @@ async def on_view(
     bot: Bot,
     deye: DeyeClient,
     settings: Settings,
+    storage: Storage,
+    outages: ScheduleMonitor,
 ) -> None:
     """A view button or "🔄 Оновити": redraw the same message with fresh data."""
-    text = await render_view(callback_data.view, deye, settings)
+    text = await render_view(callback_data.view, deye, settings, storage, outages)
     markup = keyboards.view_menu(callback_data.view)
     chat_id = callback.message.chat.id if callback.message else callback.from_user.id
 
@@ -185,11 +205,11 @@ def create_router() -> Router:
     router.message.register(cmd_start, CommandStart())
     router.message.register(cmd_start, Command("menu"))
     router.message.register(cmd_help, Command("help"))
-    router.message.register(cmd_view, Command(*VIEW_BUTTONS))
+    router.message.register(cmd_view, Command(*VIEW_BUTTONS, "schedule"))
     router.message.register(cmd_live, Command("live"))
     router.message.register(cmd_stop, Command("stop"))
     router.message.register(cmd_threshold, Command("threshold"))
     router.callback_query.register(on_menu, Nav.filter(F.view == "menu"))
-    router.callback_query.register(on_view, Nav.filter(F.view.in_(VIEW_BUTTONS)))
+    router.callback_query.register(on_view, Nav.filter(F.view.in_({*VIEW_BUTTONS, "schedule"})))
     router.callback_query.register(on_live_stop, LiveStop.filter())
     return router

@@ -1,0 +1,21 @@
+{
+  "name": "deye-bot-worker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Deye inverter Telegram bot on Cloudflare Workers (webhook + cron)",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "secrets": "node scripts/push-secrets.mjs",
+    "webhook": "node scripts/set-webhook.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261203.1",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7",
+    "wrangler": "^4.171.0"
+  }
+}

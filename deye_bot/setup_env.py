@@ -31,7 +31,9 @@ FIELDS = [
     ("DEYE_BASE_URL", "Deye Cloud API base URL", False, DEFAULT_BASE_URL),
     ("BATTERY_CAPACITY_KWH", "Battery capacity, kWh", False, "5.12"),
     ("LOW_BATTERY_THRESHOLD", "Low battery alert threshold, %", False, "30"),
+    ("OUTAGE_GROUP", "Outage group in Lviv region, e.g. 3.1 (Enter to skip)", False, None),
 ]
+OPTIONAL = {"OUTAGE_GROUP"}
 PLACEHOLDERS = {"replace-me", "123456789:replace-me", "you@example.com", "123456789"}
 
 
@@ -58,6 +60,8 @@ def ask(key: str, prompt: str, secret: bool, current: str | None) -> str:
             return value
         if has_value:
             return current  # type: ignore[return-value]
+        if key in OPTIONAL:
+            return ""
         print(f"  {key} is required.")
 
 

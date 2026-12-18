@@ -24,7 +24,8 @@ from aiogram.types import BotCommand  # noqa: E402
 from deye_bot.config import ConfigError, Settings, load_settings  # noqa: E402
 from deye_bot.deye_client import DeyeClient  # noqa: E402
 from deye_bot.handlers import AllowedChatsMiddleware, create_router  # noqa: E402
-from deye_bot.monitor import LiveUpdater, Monitor, make_broadcaster  # noqa: E402
+from deye_bot.monitor import LiveUpdater, Monitor, ScheduleMonitor, make_broadcaster  # noqa: E402
+from deye_bot.outage_schedule import ScheduleClient  # noqa: E402
 from deye_bot.storage import Storage  # noqa: E402
 
 log = logging.getLogger("deye_bot")
@@ -35,6 +36,7 @@ BOT_COMMANDS = [
     BotCommand(command="battery", description="Батарея"),
     BotCommand(command="grid", description="Мережа: чи є світло"),
     BotCommand(command="load", description="Навантаження"),
+    BotCommand(command="schedule", description="Графік відключень"),
     BotCommand(command="live", description="Оновлювати щохвилини"),
     BotCommand(command="stop", description="Вимкнути live"),
     BotCommand(command="threshold", description="Поріг низького заряду, напр. /threshold 25"),
@@ -69,13 +71,20 @@ async def run(settings: Settings) -> None:
     storage = Storage(settings.data_dir / "state.json")
 
     async with DeyeClient(settings.deye, cache_ttl=settings.cache_ttl_seconds) as deye:
-        monitor = Monitor(deye, storage, settings, make_broadcaster(bot, settings.allowed_chat_ids))
+        send = make_broadcaster(bot, settings.allowed_chat_ids)
+        monitor = Monitor(deye, storage, settings, send)
+        group = settings.outage_group
+        schedule_client = ScheduleClient(group, settings.timezone) if group else None
+        outages = ScheduleMonitor(schedule_client, storage, settings, send)
         live = LiveUpdater(bot, deye, storage, settings)
         # Available to handlers as arguments with these names.
-        dp.workflow_data.update(deye=deye, settings=settings, storage=storage, monitor=monitor, live=live)
+        dp.workflow_data.update(
+            deye=deye, settings=settings, storage=storage, monitor=monitor, live=live, outages=outages
+        )
 
         # Live sessions are stored, so /live keeps going after a restart.
         tasks = [
+            asyncio.create_task(outages.run(), name="schedule"),
             asyncio.create_task(monitor.run(), name="monitor"),
             asyncio.create_task(live.run(), name="live"),
         ]
@@ -93,6 +102,8 @@ async def run(settings: Settings) -> None:
             for task in tasks:
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+            if schedule_client is not None:
+                await schedule_client.aclose()
             await bot.session.close()
             log.info("Bot stopped")
 

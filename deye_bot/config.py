@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -47,6 +48,9 @@ class Settings:
     # Exact measure point keys from /device/latest. Empty = auto-detect.
     grid_signal_key: str | None = None
     ups_load_key: str | None = None
+    # Lvivoblenergo outage group, e.g. "3.1". None = the schedule is turned off.
+    outage_group: str | None = None
+    outage_notify_before_min: int = 30
     log_level: str = "INFO"
     data_dir: Path = PROJECT_ROOT / "data"
     log_dir: Path = PROJECT_ROOT / "logs"
@@ -102,6 +106,13 @@ def _parse_chat_ids(raw: str) -> frozenset[int]:
     return frozenset(ids)
 
 
+def _parse_outage_group() -> str | None:
+    group = os.getenv("OUTAGE_GROUP", "").strip()
+    if group and not re.fullmatch(r"[1-6]\.[12]", group):
+        raise ConfigError(f"OUTAGE_GROUP must look like 3.1 (1.1 to 6.2), got {group!r}")
+    return group or None
+
+
 def _parse_base_url() -> str:
     url = (os.getenv("DEYE_BASE_URL", "").strip() or DEFAULT_BASE_URL).rstrip("/")
     # A common mistake is pasting the developer portal address instead of the API one.
@@ -154,5 +165,7 @@ def load_settings(env_file: Path | None = None) -> Settings:
         stale_alert_minutes=_parse_int("STALE_ALERT_MINUTES", 15, low=5, high=240),
         grid_signal_key=os.getenv("GRID_SIGNAL_KEY", "").strip() or None,
         ups_load_key=os.getenv("UPS_LOAD_KEY", "").strip() or None,
+        outage_group=_parse_outage_group(),
+        outage_notify_before_min=_parse_int("OUTAGE_NOTIFY_BEFORE_MIN", 30, low=5, high=180),
         log_level=os.getenv("LOG_LEVEL", "").strip().upper() or "INFO",
     )

@@ -16,7 +16,7 @@ from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
 from deye_bot.handlers import AllowedChatsMiddleware, create_router
 from deye_bot.keyboards import LiveStop, Nav
-from deye_bot.monitor import LiveUpdater, Monitor
+from deye_bot.monitor import LiveUpdater, Monitor, ScheduleMonitor
 from deye_bot.storage import Storage
 from tests.conftest import make_snapshot
 from tests.test_monitor import FakeDeye
@@ -69,6 +69,7 @@ def env(settings, tmp_path: Path):
         deye=deye, settings=settings, storage=storage,
         monitor=Monitor(deye, storage, settings, send),
         live=LiveUpdater(bot, deye, storage, settings),
+        outages=ScheduleMonitor(None, storage, settings, send),
     )
     return dp, bot, session, storage
 
@@ -141,3 +142,27 @@ async def test_live_and_stop(env) -> None:
     assert storage.state.live == {}
     await dp.feed_update(bot, msg_update(ALLOWED, "/stop"))
     assert "вимкнений" in session.of(SendMessage)[-1].text
+
+
+async def test_schedule_button_and_screen(env, tmp_path: Path) -> None:
+    from tests.conftest import NOW, make_settings
+    from tests.test_outage_schedule import StubClient, day
+
+    dp, bot, session, storage = env
+    settings = make_settings(tmp_path, outage_group="3.1")
+
+    async def send(text: str) -> None:
+        pass
+
+    client = StubClient({NOW.date(): day((960, 1080))})
+    outages = ScheduleMonitor(client, storage, settings, send, clock=lambda: NOW)
+    dp.workflow_data.update(settings=settings, outages=outages)
+
+    await dp.feed_update(bot, msg_update(ALLOWED, "/start"))
+    last_row = session.of(SendMessage)[0].reply_markup.inline_keyboard[-1]
+    assert [b.text for b in last_row] == ["🗓 Графік"]
+    await dp.feed_update(bot, cb_update(ALLOWED, last_row[0].callback_data))
+    assert "черга 3.1" in session.of(EditMessageText)[0].text
+    await dp.feed_update(bot, msg_update(ALLOWED, "/schedule"))
+    assert "черга 3.1" in session.of(SendMessage)[-1].text
+    assert client.calls == 1

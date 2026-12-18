@@ -1,0 +1,33 @@
+# Cloudflare Workers config. Secrets are NOT here: they are set with
+# `npm run secrets` (wrangler secret bulk) and never committed.
+name = "deye-bot"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+# Logs in the dashboard (Workers -> deye-bot -> Logs) and `wrangler tail`.
+[observability]
+enabled = true
+
+# Every minute: /live updates; notifications run every MONITOR_EVERY_MINUTES.
+[triggers]
+crons = ["* * * * *"]
+
+# Bot state, Deye token and station id. No database_id needed:
+# wrangler creates the database on the first deploy.
+[[d1_databases]]
+binding = "DB"
+database_name = "deye-bot"
+
+[vars]
+DEYE_BASE_URL = "https://eu1-developer.deyecloud.com/v1.0"
+BATTERY_CAPACITY_KWH = "5.12"
+LOW_BATTERY_THRESHOLD = "30"
+TZ_NAME = "Europe/Kyiv"
+MONITOR_EVERY_MINUTES = "3"
+LIVE_MAX_MINUTES = "120"
+STALE_ALERT_MINUTES = "15"
+# Exact measure point keys from the probe script; empty = auto-detect.
+GRID_SIGNAL_KEY = ""
+UPS_LOAD_KEY = ""
+# OUTAGE_GROUP and OUTAGE_NOTIFY_BEFORE_MIN are uploaded from ../.env by
+# `npm run secrets`. Do not add them here: one name cannot be both.

@@ -8,7 +8,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 
 class Nav(CallbackData, prefix="nav"):
-    """Button payload: `view` is one of VIEW_BUTTONS or "menu"."""
+    """Button payload: `view` is one of VIEW_BUTTONS, "schedule" or "menu"."""
 
     view: str
 
@@ -25,10 +25,15 @@ VIEW_BUTTONS: dict[str, str] = {
 }
 
 
-def main_menu() -> InlineKeyboardMarkup:
+SCHEDULE_BUTTON = "🗓 Графік"
+
+
+def main_menu(with_schedule: bool = False) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     for view, label in VIEW_BUTTONS.items():
         kb.button(text=label, callback_data=Nav(view=view))
+    if with_schedule:
+        kb.button(text=SCHEDULE_BUTTON, callback_data=Nav(view="schedule"))
     kb.adjust(2)
     return kb.as_markup()
 
