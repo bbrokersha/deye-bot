@@ -8,7 +8,8 @@ export class TelegramError extends Error {
 
 export interface InlineButton {
   text: string;
-  callback_data: string;
+  callback_data?: string;
+  web_app?: { url: string };
 }
 export type Keyboard = { inline_keyboard: InlineButton[][] };
 
@@ -57,6 +58,15 @@ export class Telegram {
     }
   }
 
+  /** The button next to the message field opens the Mini App. Not worth failing a command over. */
+  async setAppButton(chatId: number, url: string): Promise<void> {
+    try {
+      await this.call("setChatMenuButton", { chat_id: chatId, menu_button: { type: "web_app", text: "Панель", web_app: { url } } });
+    } catch (err) {
+      console.warn("setChatMenuButton failed:", (err as Error).message);
+    }
+  }
+
   async answer(callbackId: string, text?: string): Promise<void> {
     try {
       await this.call("answerCallbackQuery", { callback_query_id: callbackId, text });
@@ -79,28 +89,7 @@ export class Telegram {
 
 // ------------------------------------------------------------------ keyboards
 
-export const VIEW_BUTTONS = {
-  battery: "🔋 Батарея",
-  grid: "⚡ Мережа",
-  load: "🏠 Навантаження",
-  all: "📊 Все",
-  forecast: "⏳ Чи вистачить?",
-} as const;
-
-export const SCHEDULE_BUTTON = "🗓 Графік";
-
-const button = (text: string, data: string): InlineButton => ({ text, callback_data: data });
-
-export function mainMenu(withSchedule = false): Keyboard {
-  const buttons = Object.entries(VIEW_BUTTONS).map(([view, label]) => button(label, `nav:${view}`));
-  if (withSchedule) buttons.push(button(SCHEDULE_BUTTON, "nav:schedule"));
-  const rows: InlineButton[][] = [];
-  for (let i = 0; i < buttons.length; i += 2) rows.push(buttons.slice(i, i + 2));
-  return { inline_keyboard: rows };
-}
-
-export const viewMenu = (view: string): Keyboard => ({
-  inline_keyboard: [[button("🔄 Оновити", `nav:${view}`), button("⬅️ Меню", "nav:menu")]],
+/** The only button of the bot: everything else lives in the Mini App. */
+export const panelMenu = (appUrl: string): Keyboard => ({
+  inline_keyboard: [[{ text: "📱 Панель", web_app: { url: appUrl } }]],
 });
-
-export const liveMenu = (): Keyboard => ({ inline_keyboard: [[button("⏹ Зупинити live", "live:stop")]] });

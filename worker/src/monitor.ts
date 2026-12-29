@@ -7,7 +7,7 @@ import * as f from "./format";
 import * as m from "./metrics";
 import { addDays, dateKey, powerExpected, refreshSchedule, timeline, toEpoch, type ScheduleClient, type Slot } from "./outage";
 import type { State } from "./state";
-import { liveMenu, type Telegram } from "./telegram";
+import type { Telegram } from "./telegram";
 
 // After a low-battery alert the next one is possible only once the charge
 // has risen this many percent above the threshold (no alerts on 29/30/29%).
@@ -20,6 +20,30 @@ export interface App {
   outages: Pick<ScheduleClient, "load"> | null; // null = OUTAGE_GROUP is not set
   state: State;
   now: () => number;
+  appUrl?: string; // address of the Mini App, known only while answering a webhook
+}
+
+export const HISTORY_MS = 24 * 3600_000;
+
+export function setThreshold(state: State, percent: number): void {
+  state.threshold = percent;
+  state.lowNotified = false; // re-arm the alert for the new threshold
+}
+
+export function setHighLoad(state: State, watts: number): void {
+  state.highLoadW = watts;
+  state.highLoadArmed = true;
+  state.highLoadAt = null;
+}
+
+/** One point per portion of inverter data, for the last 24 hours. */
+function recordHistory(state: State, s: Snapshot, gridSignalKey: string | undefined, upsKey: string | undefined): void {
+  const at = dataTime(s);
+  const grid = m.gridStatus(s, gridSignalKey).state;
+  const load = currentLoad(s, upsKey);
+  const kept = state.history.filter(([t]) => t > at - HISTORY_MS && t < at);
+  kept.push([at, s.batterySoc, load === null ? null : Math.round(load), grid === "unknown" ? null : grid === "on" ? 1 : 0]);
+  state.history = kept;
 }
 
 export const thresholdOf = (app: Pick<App, "cfg" | "state">) => app.state.threshold ?? app.cfg.lowBatteryThreshold;
@@ -43,6 +67,7 @@ export function evaluate(app: Pick<App, "cfg" | "state">, fresh: Snapshot | null
   }
   state.failingSince = null;
   state.loadSamples = addSample(state.loadSamples, dataTime(fresh), currentLoad(fresh, cfg.upsLoadKey));
+  recordHistory(state, fresh, cfg.gridSignalKey, cfg.upsLoadKey);
 
   // Data stopped coming from the inverter (e.g. the router lost power).
   if (fresh.updatedAt !== null) {
@@ -211,7 +236,7 @@ async function liveText(app: App): Promise<string> {
 
 export async function startLive(app: App, chatId: number): Promise<void> {
   if (app.state.live[chatId]) await stopLive(app, chatId, "⏹ Live перенесено в нове повідомлення.");
-  const messageId = await app.tg.send(chatId, await liveText(app), liveMenu());
+  const messageId = await app.tg.send(chatId, await liveText(app));
   app.state.live[chatId] = { messageId, startedAt: app.now() };
 }
 
@@ -246,7 +271,7 @@ export async function tickLive(app: App): Promise<void> {
     }
     text ??= await liveText(app); // one Deye request for all chats
     try {
-      if ((await app.tg.edit(chatId, session.messageId, text, liveMenu())) === "gone") delete app.state.live[chat];
+      if ((await app.tg.edit(chatId, session.messageId, text)) === "gone") delete app.state.live[chat];
     } catch (err) {
       console.warn(`Live update failed in chat ${chat}:`, (err as Error).message);
     }

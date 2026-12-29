@@ -9,7 +9,7 @@ import { addDays, dateKey, powerExpected, upcoming, type Outage, type Schedule, 
 const STALE_AFTER_MIN = 15;
 const OFF_SCHEDULE_TITLE = "Відключення не за графіком";
 
-export const MAIN_MENU_TEXT = "☀️ <b>Моніторинг інвертора Deye</b>\n\nОберіть, що показати:";
+export const MAIN_MENU_TEXT = "☀️ <b>Моніторинг інвертора Deye</b>\n\nНатисніть «Панель»: там світло, батарея і графік відключень.";
 
 export const HELP_TEXT = [
   "☀️ <b>Моніторинг інвертора Deye</b>",

@@ -173,13 +173,11 @@ describe("screens", () => {
     expect(f.renderAll(snapshot(), config(), at(D16, "14:30"), s)).not.toContain("🗓"); // no group in the settings
   });
 
-  it("opens from the menu without asking Deye", async () => {
+  it("opens without asking Deye", async () => {
     const { app, telegram, deye, clock } = makeApp({ cfg, outages: { load: async () => ({ source: "loe", days: s.days }) } });
     clock.now = at(D16, "14:30");
-    await handleUpdate(app, { update_id: 1, message: { message_id: 1, chat: { id: CHAT }, text: "/start" } });
-    expect(telegram.of("sendMessage")[0].reply_markup.inline_keyboard.at(-1)?.at(-1)).toEqual({ text: "🗓 Графік", callback_data: "nav:schedule" });
     await handleUpdate(app, { update_id: 2, message: { message_id: 1, chat: { id: CHAT }, text: "/schedule" } });
-    expect(telegram.of("sendMessage")[1].text).toContain("черга 3.1");
+    expect(telegram.of("sendMessage")[0].text).toContain("черга 3.1");
     expect(deye.calls).toBe(0);
   });
 });

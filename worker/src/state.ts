@@ -48,6 +48,9 @@ export interface OutageNotified {
   onFor: number | null; // end of the outage already reminded about
 }
 
+/** [data time (epoch ms), charge %, load W, 1 = grid on / 0 = off] */
+export type HistoryPoint = [at: number, soc: number | null, loadW: number | null, grid: 0 | 1 | null];
+
 export interface State {
   threshold: number | null; // set with /threshold, null = from config
   gridOn: boolean | null; // last known grid state
@@ -65,6 +68,7 @@ export interface State {
   highLoadAt: number | null; // time of the last high-load alert
   forecastOk: boolean; // "will last" was true during this outage
   forecastWarned: boolean; // "will not last" was already sent
+  history: HistoryPoint[]; // last 24 hours, for the Mini App chart
 }
 
 export const emptyState = (): State => ({
@@ -84,6 +88,7 @@ export const emptyState = (): State => ({
   highLoadAt: null,
   forecastOk: false,
   forecastWarned: false,
+  history: [],
 });
 
 const SECTIONS = {
@@ -100,7 +105,9 @@ const SECTIONS = {
   "bot:schedule": (s: State) => ({ schedule: s.schedule }),
   "bot:outage": (s: State) => ({ outageNotified: s.outageNotified }),
   "bot:load": (s: State) => ({ loadSamples: s.loadSamples, forecastOk: s.forecastOk, forecastWarned: s.forecastWarned }),
-  "bot:highload": (s: State) => ({ highLoadW: s.highLoadW, highLoadArmed: s.highLoadArmed, highLoadAt: s.highLoadAt }),
+  "bot:history": (s: State) => ({ history: s.history }),
+  "bot:highload": (s: State) => ({ highLoadArmed: s.highLoadArmed, highLoadAt: s.highLoadAt }),
+  "bot:highload-limit": (s: State) => ({ highLoadW: s.highLoadW }), // apart from the cron flags above
 } as const;
 type SectionKey = keyof typeof SECTIONS;
 
@@ -123,7 +130,7 @@ export class StateStore {
     }
     // Missing sections are defaults: no need to write them until they change.
     for (const [key, pick] of Object.entries(SECTIONS) as [SectionKey, (s: State) => object][]) {
-      if (!this.saved.has(key)) this.saved.set(key, JSON.stringify(pick(state)));
+      if (!this.saved.has(key)) this.saved.set(key, JSON.stringify(pick(emptyState())));
     }
     return state;
   }

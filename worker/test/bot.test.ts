@@ -129,23 +129,29 @@ describe("handlers", () => {
     expect(telegram.calls).toEqual([]);
   });
 
-  it("/start shows the menu and commands open screens", async () => {
+  it("/start shows only the panel button, commands answer without buttons", async () => {
     const { app, telegram } = makeApp();
+    app.appUrl = "https://w.test/app";
     await handleUpdate(app, message(CHAT, "/start"));
-    const menu = telegram.of("sendMessage")[0].reply_markup.inline_keyboard.flat().map((b: any) => b.text);
-    expect(menu).toEqual(["🔋 Батарея", "⚡ Мережа", "🏠 Навантаження", "📊 Все", "⏳ Чи вистачить?"]);
-
+    expect(telegram.of("sendMessage")[0].reply_markup).toEqual({
+      inline_keyboard: [[{ text: "📱 Панель", web_app: { url: "https://w.test/app" } }]],
+    });
     await handleUpdate(app, message(CHAT, "/grid@deye_bot"));
+    await handleUpdate(app, message(CHAT, "/live"));
+    for (const sent of telegram.of("sendMessage").slice(1)) expect(sent.reply_markup).toBeUndefined();
     expect(telegram.of("sendMessage")[1].text).toContain("Мережа");
   });
 
-  it("buttons edit the message; refresh with the same data says so", async () => {
+  it("a button of an old message turns it into the panel message", async () => {
     const { app, telegram } = makeApp();
+    app.appUrl = "https://w.test/app";
     telegram.messages.set(`${CHAT}:7`, "old");
     await handleUpdate(app, button(CHAT, "nav:battery"));
-    expect(telegram.of("editMessageText")[0].text).toContain("Батарея");
-    await handleUpdate(app, button(CHAT, "nav:battery"));
-    expect(telegram.of("answerCallbackQuery").at(-1).text).toBe("Нових даних ще немає");
+    await handleUpdate(app, button(CHAT, "nav:battery")); // the same text: no error
+    const edited = telegram.of("editMessageText")[0];
+    expect(edited.text).toContain("Панель");
+    expect(edited.reply_markup.inline_keyboard.flat()).toHaveLength(1);
+    expect(telegram.of("answerCallbackQuery")).toHaveLength(2);
   });
 
   it("/threshold shows, validates and saves", async () => {

@@ -1,8 +1,8 @@
 /** Telegram update routing: commands, buttons and the chat whitelist. */
 
 import * as f from "./format";
-import { startLive, stopLive, thresholdOf, updateSchedule, type App } from "./monitor";
-import { mainMenu, viewMenu, type Keyboard } from "./telegram";
+import { setHighLoad, setThreshold, startLive, stopLive, thresholdOf, updateSchedule, type App } from "./monitor";
+import { panelMenu } from "./telegram";
 
 interface Chat {
   id: number;
@@ -23,6 +23,13 @@ export interface Update {
   message?: Message;
   callback_query?: CallbackQuery;
 }
+
+// Telegram allows Mini App buttons only in private chats (positive ids).
+const appUrlFor = (app: App, chatId: number) => (chatId > 0 ? app.appUrl : undefined);
+const menuFor = (app: App, chatId: number) => {
+  const url = appUrlFor(app, chatId);
+  return url ? panelMenu(url) : undefined;
+};
 
 type Screen = f.View | "schedule";
 const isScreen = (app: App, name: string): name is Screen => f.isView(name) || (name === "schedule" && !!app.cfg.outageGroup);
@@ -59,11 +66,15 @@ async function onCommand(app: App, chatId: number, text: string): Promise<void> 
   const command = match[1].toLowerCase();
   const args = (match[2] ?? "").trim();
 
-  if (command === "start" || command === "menu") return void (await app.tg.send(chatId, f.MAIN_MENU_TEXT, mainMenu(!!app.cfg.outageGroup)));
+  if (command === "start" || command === "menu") {
+    const url = appUrlFor(app, chatId);
+    if (url) await app.tg.setAppButton(chatId, url);
+    return void (await app.tg.send(chatId, f.MAIN_MENU_TEXT, menuFor(app, chatId)));
+  }
   if (command === "help") return void (await app.tg.send(chatId, f.HELP_TEXT));
   // "/load 2500" sets the threshold, a bare "/load" opens the view.
   if (command === "load" && args) return onLoadThreshold(app, chatId, args);
-  if (isScreen(app, command)) return void (await app.tg.send(chatId, await renderScreen(app, command), viewMenu(command)));
+  if (isScreen(app, command)) return void (await app.tg.send(chatId, await renderScreen(app, command)));
   if (command === "live") return startLive(app, chatId);
   if (command === "stop") {
     if (!(await stopLive(app, chatId))) await app.tg.send(chatId, "Live-режим і так вимкнений. Увімкнути: /live");
@@ -83,8 +94,7 @@ async function onThreshold(app: App, chatId: number, args: string): Promise<void
     await app.tg.send(chatId, "Вкажіть число від 1 до 99, наприклад: <code>/threshold 25</code>");
     return;
   }
-  app.state.threshold = n;
-  app.state.lowNotified = false; // re-arm the alert for the new threshold
+  setThreshold(app.state, n);
   await app.tg.send(chatId, `✅ Поріг сповіщення змінено: <b>${n}%</b>`);
 }
 
@@ -95,34 +105,21 @@ async function onLoadThreshold(app: App, chatId: number, args: string): Promise<
     await app.tg.send(chatId, "Вкажіть поріг у ватах від 100 до 20000, наприклад: <code>/load 2500</code>");
     return;
   }
-  app.state.highLoadW = n;
-  app.state.highLoadArmed = true;
-  app.state.highLoadAt = null;
+  setHighLoad(app.state, n);
   await app.tg.send(chatId, `✅ Поріг великого навантаження: <b>${f.formatPower(n)}</b>`);
 }
 
+/** Buttons of messages sent by older versions: turn such a message into the panel one. */
 async function onButton(app: App, chatId: number, query: CallbackQuery): Promise<void> {
   const data = query.data ?? "";
-
   if (data === "live:stop") {
     const stopped = await stopLive(app, chatId);
     return app.tg.answer(query.id, stopped ? "Live зупинено" : "Live вже вимкнений");
   }
-  if (!data.startsWith("nav:")) return app.tg.answer(query.id);
-
-  const view = data.slice(4);
-  let text: string;
-  let keyboard: Keyboard;
-  if (view === "menu") {
-    [text, keyboard] = [f.MAIN_MENU_TEXT, mainMenu(!!app.cfg.outageGroup)];
-  } else if (isScreen(app, view)) {
-    [text, keyboard] = [await renderScreen(app, view), viewMenu(view)];
-  } else {
-    return app.tg.answer(query.id);
+  if (data.startsWith("nav:")) {
+    const keyboard = menuFor(app, chatId);
+    const result = query.message ? await app.tg.edit(chatId, query.message.message_id, f.MAIN_MENU_TEXT, keyboard) : "gone";
+    if (result === "gone") await app.tg.send(chatId, f.MAIN_MENU_TEXT, keyboard);
   }
-
-  // "🔄 Оновити" and view buttons redraw the same message.
-  const result = query.message ? await app.tg.edit(chatId, query.message.message_id, text, keyboard) : "gone";
-  if (result === "gone") await app.tg.send(chatId, text, keyboard);
-  await app.tg.answer(query.id, result === "not_modified" ? "Нових даних ще немає" : undefined);
+  await app.tg.answer(query.id);
 }

@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Deye</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<style>
+  :root {
+    --bg: #0a0d0c; --card: #121715; --line: #26302b; --text: #e9f1ed; --muted: #94a39b;
+    --good: #7dffa8; --good-bg: #12301f; --bad: #ff8478; --bad-bg: #3a1714; --slot: #ff6b5e;
+    --warn: #ffc857; --warn-bg: #35290c; --load: #6ec6ff;
+    --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font: 16px/1.4 var(--mono); }
+  /* One phone screen, no scrolling; fit() below adds .tight and .tiny on small screens. */
+  .screen { display: flex; flex-direction: column; gap: 10px; max-width: 520px; margin: 0 auto; padding: 12px;
+            min-height: var(--tg-viewport-stable-height, 100vh); }
+  #content { display: flex; flex-direction: column; gap: 10px; flex: 1; }
+  [hidden] { display: none !important; }
+  h2 { font: 600 18px/1.2 var(--mono); margin-bottom: 10px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+
+  .status { border: 1px solid var(--line); background: var(--card); border-radius: 14px; padding: 14px 16px; }
+  .status strong { display: block; font: 600 30px/1.15 var(--mono); }
+  .status p { color: var(--text); margin-top: 4px; }
+  .good { background: var(--good-bg); color: var(--good); border-color: #235a3a; }
+  .bad { background: var(--bad-bg); color: var(--bad); border-color: #6b2a24; }
+  .warn { background: var(--warn-bg); color: var(--warn); border-color: #66501a; }
+
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  .row h2 { margin-bottom: 2px; }
+  .row b { font: 600 46px/1 var(--mono); letter-spacing: -1px; }
+  .cells { display: grid; grid-template-columns: repeat(20, 1fr); gap: 3px; height: 24px; margin: 12px 0; }
+  .cells i { background: var(--line); border-radius: 2px; }
+  .cells i.full { background: var(--good); }
+  .cells.low i.full { background: var(--warn); }
+  .cells.empty i.full { background: var(--slot); }
+  .note { border-radius: 10px; padding: 10px 12px; margin-top: 10px; font-weight: 600; }
+
+  .day + .day { margin-top: 14px; }
+  .day p { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; margin-bottom: 6px; }
+  .times { display: flex; flex-wrap: wrap; gap: 0 14px; color: var(--muted); }
+  .times em { font-style: normal; white-space: nowrap; }
+  .bar { position: relative; height: 28px; border-radius: 6px; background: #1c3227; overflow: hidden; }
+  .bar.unknown { background: repeating-linear-gradient(135deg, var(--line) 0 7px, transparent 7px 14px); }
+  .bar span { position: absolute; top: 0; bottom: 0; background: var(--slot); }
+  .bar i { position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -1px; background: #fff; }
+  .hours { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-top: 3px; }
+
+  .chart svg { display: block; width: 100%; touch-action: pan-y; }
+  .chart .label { display: flex; justify-content: space-between; font-size: 13px; margin: 10px 0 4px; }
+  svg text { fill: var(--muted); font: 11px var(--mono); }
+
+  .foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: auto; }
+  .setting { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .setting + .setting { margin-top: 10px; }
+  .stepper { display: flex; align-items: center; gap: 6px; }
+  .stepper output { font-weight: 600; min-width: 74px; text-align: center; white-space: nowrap; }
+  button { font: 600 20px var(--mono); color: var(--text); background: var(--line); border: 0; border-radius: 10px; min-width: 46px; min-height: 44px; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--good); outline-offset: 2px; }
+  button.save { width: 100%; margin-top: 14px; background: var(--good); color: var(--bg); font-size: 16px; }
+  button.link { font-size: 15px; padding: 0 16px; }
+
+  .tight { gap: 8px; padding: 8px 10px; }
+  .tight #content { gap: 8px; }
+  .tight .card, .tight .status { padding: 10px 14px; }
+  .tight .status strong { font-size: 26px; }
+  .tight h2 { font-size: 16px; margin-bottom: 6px; }
+  .tight .row b { font-size: 36px; }
+  .tight .cells { height: 18px; margin: 8px 0; }
+  .tight .note { padding: 7px 10px; margin-top: 6px; }
+  .tight .bar { height: 20px; }
+  .tight .day + .day { margin-top: 8px; }
+  .tight .day p { margin-bottom: 3px; }
+  .tight .hours { margin-top: 1px; }
+  .tiny { font-size: 14px; line-height: 1.3; gap: 6px; }
+  .tiny #content { gap: 6px; }
+  .tiny .card, .tiny .status { padding: 7px 12px; }
+  .tiny .status strong { font-size: 22px; }
+  .tiny .row b { font-size: 30px; }
+  .tiny .cells { height: 14px; margin: 5px 0; }
+  .tiny .bar { height: 15px; }
+  .tiny button { min-height: 38px; }
+</style>
+</head>
+<body>
+<main class="screen" id="home">
+  <div class="status" id="status" role="status">
+    <strong id="title">Завантаження…</strong>
+    <p id="subtitle"></p>
+  </div>
+
+  <div id="content" hidden>
+    <section class="card" id="battery">
+      <div class="row">
+        <div><h2>Батарея</h2><p class="muted" id="load"></p></div>
+        <b><span id="soc">--</span>%</b>
+      </div>
+      <div class="cells" id="cells"></div>
+      <p id="lasts"></p>
+      <p class="note" id="verdict" hidden></p>
+    </section>
+
+    <section class="card" id="schedule">
+      <h2 id="scheduleTitle"></h2>
+      <div id="days"></div>
+    </section>
+
+    <div class="foot">
+      <span class="muted" id="updated"></span>
+      <button type="button" class="link" id="open">Детальніше</button>
+    </div>
+  </div>
+</main>
+
+<main class="screen" id="details" hidden>
+  <section class="card chart">
+    <div class="row"><h2>Остання доба</h2><span class="muted">червоне: без світла</span></div>
+    <div class="muted" id="noHistory">Графік з'явиться, коли бот назбирає дані.</div>
+    <div id="charts">
+      <div class="muted" id="readout"></div>
+      <div class="label" style="color:var(--good)">Заряд, %</div>
+      <svg id="socChart" role="img" aria-label="Заряд батареї за добу"></svg>
+      <div class="label"><span style="color:var(--load)">Навантаження</span> <span class="muted" id="peak"></span></div>
+      <svg id="loadChart" role="img" aria-label="Навантаження за добу"></svg>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Коли попереджати</h2>
+    <div class="setting">
+      <span>Навантаження понад</span>
+      <div class="stepper" data-key="highLoadW" data-step="100" data-min="100" data-max="20000" data-unit=" Вт">
+        <button type="button" data-dir="-1" aria-label="Менший поріг навантаження">−</button><output></output><button type="button" data-dir="1" aria-label="Більший поріг навантаження">+</button>
+      </div>
+    </div>
+    <div class="setting">
+      <span>Заряд менше</span>
+      <div class="stepper" data-key="threshold" data-step="5" data-min="1" data-max="99" data-unit=" %">
+        <button type="button" data-dir="-1" aria-label="Менший поріг заряду">−</button><output></output><button type="button" data-dir="1" aria-label="Більший поріг заряду">+</button>
+      </div>
+    </div>
+    <button type="button" class="save" id="save" hidden>Зберегти</button>
+    <div class="muted" id="saved" role="status"></div>
+  </section>
+
+  <div class="foot"><button type="button" class="link" id="back">‹ Назад</button></div>
+</main>
+
+<script>
+(() => {
+  const tg = window.Telegram?.WebApp;
+  const $ = (id) => document.getElementById(id);
+  const SVG = "http://www.w3.org/2000/svg";
+  let data = null;
+  let draft = {}; // settings changed but not saved yet
+  let loading = false;
+
+  tg?.ready();
+  tg?.expand();
+  try { tg?.setHeaderColor("#0a0d0c"); tg?.setBackgroundColor("#0a0d0c"); } catch {}
+
+  const power = (w) => w === null ? "н/д" : Math.abs(w) >= 1000
+    ? (Math.abs(w) / 1000).toFixed(2).replace(".", ",") + " кВт" : Math.round(Math.abs(w)) + " Вт";
+  const clock = (ms) => new Intl.DateTimeFormat("uk-UA", { timeZone: data.timeZone, hour: "2-digit", minute: "2-digit" }).format(ms);
+
+  function status(kind, title, subtitle) {
+    $("status").className = "status " + kind;
+    $("title").textContent = title;
+    $("subtitle").textContent = subtitle || "";
+  }
+
+  async function api(path, body) {
+    const response = await fetch(path, {
+      method: body ? "POST" : "GET",
+      headers: { Authorization: "tma " + tg.initData, ...(body && { "Content-Type": "application/json" }) },
+      body: body && JSON.stringify(body),
+    });
+    const json = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(json.error || "Сервер відповів помилкою");
+    return json;
+  }
+
+  async function refresh() {
+    if (loading) return;
+    loading = true;
+    try {
+      data = await api("/api/status");
+      render();
+    } catch (err) {
+      // Never leave an old "there is power" on the screen.
+      status("warn", "Немає зв'язку", err.message === "Failed to fetch" ? "Спробую ще раз за хвилину" : err.message);
+      $("content").hidden = true;
+      fit();
+    } finally {
+      loading = false;
+    }
+  }
+
+  const duration = (hours) => {
+    if (hours >= 48) return "понад 2 доби";
+    const total = Math.round(hours * 60), h = Math.floor(total / 60), min = total % 60;
+    return h === 0 ? `${Math.max(min, 1)}\u00a0хв` : min === 0 ? `${h}\u00a0год` : `${h}\u00a0год ${min}\u00a0хв`;
+  };
+  const dayKey = (ms) => new Intl.DateTimeFormat("en-CA", { timeZone: data.timeZone }).format(ms);
+  /** "о 19:00" or "завтра о 06:00" */
+  const at = (ms) => (dayKey(ms) === dayKey(data.now) ? "" : "завтра ") + "о " + clock(ms);
+
+  function render() {
+    const { live, schedule } = data;
+    $("content").hidden = false;
+    $("updated").textContent = live?.updatedAt ? "Оновлено о " + clock(live.updatedAt) : "";
+    $("battery").hidden = !live || live.stale;
+
+    if (!live) status("warn", "Немає даних", data.error);
+    else if (live.stale) status("warn", "Немає свіжих даних", "Інвертор давно не виходив на зв'язок" + (live.updatedAt ? ", востаннє о " + clock(live.updatedAt) : ""));
+    else {
+      renderStatus(live, schedule);
+      renderBattery(live);
+    }
+    renderCharts();
+    renderSchedule();
+    renderSettings();
+    fit();
+  }
+
+  /** Make the open screen fit the phone: shrink spacing first, then text. */
+  function fit() {
+    const screen = $("details").hidden ? $("home") : $("details");
+    const height = tg?.viewportStableHeight || innerHeight;
+    screen.classList.remove("tight", "tiny");
+    for (const step of ["tight", "tiny"]) {
+      if (screen.offsetHeight <= height + 1) return;
+      screen.classList.add(step);
+    }
+  }
+
+  function showDetails(open) {
+    $("home").hidden = open;
+    $("details").hidden = !open;
+    tg?.BackButton?.[open ? "show" : "hide"]();
+    if (open && data) renderCharts();
+    fit();
+    scrollTo(0, 0);
+  }
+  $("open").onclick = () => showDetails(true);
+  $("back").onclick = () => showDetails(false);
+  tg?.BackButton?.onClick(() => showDetails(false));
+
+  function renderStatus(live, schedule) {
+    const { forecast } = live;
+    if (live.grid === "off") {
+      const when = forecast.to ? "За графіком увімкнуть " + at(forecast.to)
+        : forecast.note === "off_schedule" ? "Вимкнули не за графіком. Коли увімкнуть, невідомо"
+        : "Коли увімкнуть, невідомо";
+      status("bad", "Світла немає", when);
+    } else if (live.grid === "on") {
+      const knownToday = schedule?.days[0].slots != null;
+      const when = schedule?.current ? "За графіком зараз мало б не бути"
+        : schedule?.next ? "Наступне відключення " + at(schedule.next.from)
+        : knownToday ? "Відключень за графіком не видно" : "";
+      status("good", "Світло є", when);
+    } else {
+      status("", "Невідомо, чи є світло", "Інвертор не передав ці дані");
+    }
+  }
+
+  function renderBattery(live) {
+    const { forecast } = live;
+    const soc = live.soc;
+    $("soc").textContent = soc === null ? "--" : Math.round(soc);
+    const cells = $("cells");
+    cells.className = "cells" + (soc !== null && soc <= data.minSoc ? " empty" : soc !== null && soc < data.settings.threshold ? " low" : "");
+    cells.replaceChildren(...Array.from({ length: 20 }, (_, i) => {
+      const cell = document.createElement("i");
+      if (soc !== null && i < Math.round(soc / 5)) cell.className = "full";
+      return cell;
+    }));
+
+    $("load").textContent = "дім споживає " + power(live.loadW);
+
+    let lasts = "";
+    if (forecast.hours === 0) lasts = "Заряд майже закінчився";
+    else if (live.grid === "off" && forecast.hours) lasts = "Вистачить приблизно на " + duration(forecast.hours);
+    else if (live.flow === "charging") lasts = "Зараз заряджається";
+    else if (forecast.hours) lasts = "Без світла вистачить на " + duration(forecast.hours);
+    $("lasts").textContent = lasts;
+
+    const off = live.grid === "off";
+    const verdict = $("verdict");
+    verdict.hidden = forecast.enough === null;
+    verdict.className = "note " + (forecast.enough ? "good" : "bad");
+    verdict.textContent = forecast.enough
+      ? (off ? "До світла вистачить" : "На наступне відключення вистачить")
+      : (off ? "До світла не вистачить" : "На все наступне відключення не вистачить");
+
+    const heavy = off && (live.loadW ?? 0) > data.settings.highLoadW;
+    if (heavy || (off && forecast.enough === false)) {
+      verdict.hidden = false;
+      if (forecast.enough !== false) verdict.className = "note warn";
+      verdict.textContent = (forecast.enough === false ? "До світла не вистачить. " : "Увімкнено забагато. ") + "Вимкніть бойлер, чайник, обігрівач";
+    }
+  }
+
+  // ---------------------------------------------------------------- charts
+
+  function el(name, attrs, text) {
+    const node = document.createElementNS(SVG, name);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  const DAY = 24 * 3600 * 1000;
+  const GAP = 15 * 60 * 1000; // a longer pause means no data: do not join the points
+
+  function drawChart(svg, index, max, color, ticks, tickText) {
+    const width = svg.clientWidth || 320;
+    const height = 92, left = 30, bottom = 14, top = 6;
+    const start = data.now - DAY;
+    const x = (t) => left + ((t - start) / DAY) * (width - left);
+    const y = (v) => top + (1 - Math.min(v, max) / max) * (height - top - bottom);
+    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    svg.replaceChildren();
+
+    const points = data.history.filter(([t]) => t >= start);
+    points.forEach(([t, , , grid], i) => {
+      if (grid !== 0) return;
+      const next = points[i + 1]?.[0] ?? t;
+      const end = next - t > GAP ? t + 3 * 60 * 1000 : next;
+      svg.append(el("rect", { x: x(t), y: top, width: Math.max(x(end) - x(t), 1.5), height: height - top - bottom, fill: "var(--slot)", opacity: ".2" }));
+    });
+    for (const tick of ticks) {
+      svg.append(el("line", { x1: left, x2: width, y1: y(tick), y2: y(tick), stroke: "var(--line)" }));
+      svg.append(el("text", { x: 0, y: y(tick) + 3 }, tickText(tick)));
+    }
+    for (let i = 0; i <= 4; i++) {
+      const t = start + (DAY * i) / 4;
+      svg.append(el("text", { x: x(t), y: height - 2, "text-anchor": i === 0 ? "start" : i === 4 ? "end" : "middle" }, clock(t)));
+    }
+
+    let line = "", previous = null;
+    for (const point of points) {
+      const value = point[index];
+      if (value === null) { previous = null; continue; }
+      const joined = previous !== null && point[0] - previous <= GAP;
+      line += `${joined ? "L" : "M"}${x(point[0]).toFixed(1)},${y(value).toFixed(1)}${joined ? "" : "h0.1"}`;
+      previous = point[0];
+    }
+    svg.append(el("path", { d: line, fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    const cursor = el("line", { y1: top, y2: height - bottom, stroke: "var(--text)", opacity: 0 });
+    svg.append(cursor);
+
+    svg.onpointerdown = svg.onpointermove = (event) => {
+      if (!points.length) return;
+      const box = svg.getBoundingClientRect();
+      const t = start + ((event.clientX - box.left - left) / (box.width - left)) * DAY;
+      const near = points.reduce((a, b) => Math.abs(b[0] - t) < Math.abs(a[0] - t) ? b : a);
+      cursor.setAttribute("x1", x(near[0]));
+      cursor.setAttribute("x2", x(near[0]));
+      cursor.setAttribute("opacity", ".5");
+      $("readout").textContent = `${clock(near[0])}: заряд ${near[1] === null ? "н/д" : Math.round(near[1]) + "%"}, навантаження ${power(near[2])}` +
+        (near[3] === 0 ? ", без світла" : "");
+    };
+  }
+
+  function renderCharts() {
+    if ($("details").hidden) return; // charts need the width of a visible page
+    const enough = data.history.length > 1;
+    $("noHistory").hidden = enough;
+    $("charts").hidden = !enough;
+    if (!enough) return;
+    const peak = Math.max(...data.history.map((p) => p[2] ?? 0));
+    const max = Math.max(1000, Math.ceil(peak / 1000) * 1000);
+    $("peak").textContent = "пік " + power(peak);
+    $("readout").textContent = "Торкніться графіка";
+    drawChart($("socChart"), 1, 100, "var(--good)", [0, 50, 100], (v) => v);
+    drawChart($("loadChart"), 2, max, "var(--load)", [0, max / 2, max], (v) => v ? String(v / 1000).replace(".", ",") + "к" : "0");
+  }
+
+  // ---------------------------------------------------------------- schedule
+
+  const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+
+  function renderSchedule() {
+    const schedule = data.schedule;
+    $("schedule").hidden = !schedule;
+    if (!schedule) return;
+    $("scheduleTitle").textContent = "Графік, черга " + schedule.group;
+
+    $("days").replaceChildren(...schedule.days.map((day, index) => {
+      const make = (tag, className, text) => {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined) node.textContent = text;
+        return node;
+      };
+      const head = make("p");
+      const times = make("span", "times");
+      const texts = day.slots === null ? ["ще немає"] : day.slots.length
+        ? day.slots.map(([a, b]) => `${hhmm(a)}-${hhmm(b)}`) : ["без відключень"];
+      times.append(...texts.map((text) => make("em", "", text)));
+      head.append(make("span", "", `${day.title}, ${day.date}`), times);
+
+      const bar = make("div", "bar" + (day.slots === null ? " unknown" : ""));
+      for (const [a, b] of day.slots ?? []) {
+        const slot = make("span");
+        slot.style.left = a / 14.4 + "%";
+        slot.style.width = (b - a) / 14.4 + "%";
+        bar.append(slot);
+      }
+      if (index === 0) {
+        const mark = make("i");
+        mark.style.left = schedule.nowMinutes / 14.4 + "%";
+        bar.append(mark);
+      }
+      const hours = make("div", "hours");
+      hours.append(...["0", "6", "12", "18", "24"].map((h) => make("span", "", h)));
+      const block = make("div", "day");
+      block.append(head, bar, hours);
+      return block;
+    }));
+  }
+
+  // ---------------------------------------------------------------- settings
+
+  function renderSettings() {
+    for (const stepper of document.querySelectorAll(".stepper")) {
+      const key = stepper.dataset.key;
+      stepper.querySelector("output").textContent = (draft[key] ?? data.settings[key]) + stepper.dataset.unit;
+    }
+    $("save").hidden = !Object.keys(draft).length;
+    fit();
+  }
+
+  for (const stepper of document.querySelectorAll(".stepper")) {
+    const { key, step, min, max } = stepper.dataset;
+    for (const button of stepper.querySelectorAll("button")) {
+      button.onclick = () => {
+        const value = (draft[key] ?? data.settings[key]) + Number(step) * Number(button.dataset.dir);
+        draft[key] = Math.min(Number(max), Math.max(Number(min), value));
+        if (draft[key] === data.settings[key]) delete draft[key];
+        $("saved").textContent = "";
+        tg?.HapticFeedback?.selectionChanged();
+        renderSettings();
+      };
+    }
+  }
+
+  $("save").onclick = async () => {
+    $("save").disabled = true;
+    try {
+      const result = await api("/api/settings", draft);
+      data.settings = result.settings;
+      draft = {};
+      $("saved").textContent = "Збережено";
+      tg?.HapticFeedback?.notificationOccurred("success");
+      renderSettings();
+    } catch (err) {
+      $("saved").textContent = "Не збереглося: " + err.message;
+    } finally {
+      $("save").disabled = false;
+    }
+  };
+
+  // ---------------------------------------------------------------- start
+
+  if (!tg?.initData) {
+    status("warn", "Відкрийте з Telegram", "Натисніть кнопку «Панель» у чаті з ботом");
+    return;
+  }
+  refresh();
+  setInterval(() => { if (!document.hidden) refresh(); }, 60_000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+  const resized = () => { if (data) renderCharts(); fit(); };
+  addEventListener("resize", resized);
+  tg?.onEvent?.("viewportChanged", resized);
+  document.fonts?.ready.then(fit);
+})();
+</script>
+</body>
+</html>

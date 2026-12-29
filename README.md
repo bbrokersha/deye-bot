@@ -1,390 +1,299 @@
-# Deye Inverter Telegram Bot
+<div align="center">
 
-![Python](https://img.shields.io/badge/python-3.11%2B-blue)
-![aiogram](https://img.shields.io/badge/aiogram-3.x-2CA5E0)
-![License: MIT](https://img.shields.io/badge/license-MIT-green)
-![Tests](https://github.com/bbrokersha/deye-bot/actions/workflows/tests.yml/badge.svg)
+# ⚡ Deye Inverter Telegram Bot
 
-A Telegram bot that monitors a **Deye hybrid inverter with a battery** through the
-official **Deye Cloud OpenAPI**. Press a button anywhere in the world and see the
-battery level, whether the grid is up and how much the house consumes. The bot
-also notifies you on its own when the power goes out or comes back and when the
-battery runs low.
+**Is the power on? Will the battery last until it is back?**<br>
+A Telegram bot and Mini App for a home with a Deye hybrid inverter, a battery and planned outages.
 
-Two ways to run it, same features and texts:
+[![tests](https://github.com/bbrokersha/deye-bot/actions/workflows/tests.yml/badge.svg)](https://github.com/bbrokersha/deye-bot/actions/workflows/tests.yml)
+![TypeScript](https://img.shields.io/badge/TypeScript-Cloudflare_Workers-F38020?logo=cloudflare&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
+![Telegram Mini App](https://img.shields.io/badge/Telegram-Mini_App-26A5E4?logo=telegram&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-- **Python** (`deye_bot/`, aiogram 3): long polling, runs anywhere with Python,
-  e.g. as an always-on task on [PythonAnywhere](https://www.pythonanywhere.com).
-- **Cloudflare Workers** (`worker/`, TypeScript): webhook + a cron trigger every
-  minute, state in D1. Fits in the free plan, nothing to keep running.
+<img src="docs/screenshots/power-on.png" width="260" alt="Main screen, power is on: battery 92%, enough for the next outage, schedule for two days">
+<img src="docs/screenshots/power-off.png" width="260" alt="Main screen, power is off: battery 71%, lasts about 2 h 21 min, enough until the power is back">
+<img src="docs/screenshots/details.png" width="260" alt="Details: charge and load for the last 24 hours, alert thresholds">
 
-No local access to the inverter is needed in either case.
+<sub>The Mini App with demo data. The interface is in Ukrainian.</sub>
 
-The bot's interface is in Ukrainian.
+</div>
 
-## Screenshots
+## Why
 
-<!--
-Put images into docs/screenshots/ and uncomment:
+During planned outages in Lviv the house runs on a battery. The inverter's own app shows
+numbers, but not the answer everybody at home wants: *will it last?* This bot combines live
+inverter data with the official outage schedule and answers in one screen that needs no
+explanation. It also writes first when something happens.
 
-| Menu | Battery | Summary | Notification |
-|------|---------|---------|--------------|
-| ![](docs/screenshots/menu.png) | ![](docs/screenshots/battery.png) | ![](docs/screenshots/all.png) | ![](docs/screenshots/outage.png) |
--->
-
-_Screenshots coming soon._
+It uses the official [Deye Cloud OpenAPI](https://developer.deyecloud.com), so no access to
+the home network is needed.
 
 ## Features
 
-- **Inline menu** (`/start`): 🔋 Battery, ⚡ Grid, 🏠 Load, 📊 Summary, 🔄 Refresh.
-  - Battery: state of charge, charging/discharging power, estimated runtime at the
-    current load (or time until full).
-  - Grid: is there power from the grid, how much is imported.
-  - Load: house consumption including the UPS/backup output.
-  - Every message shows when the cloud last received data, and warns if it is stale.
-- **Will it last?** (⏳, `/forecast`, also one line in the summary): how long the
-  battery lasts at the average load of the last 20 minutes and whether that covers
-  the current planned outage (or the next one while the power is on). If it does
-  not, the bot says which load would. During an outage that is not in the schedule
-  it shows only the runtime, without inventing a return time.
-- **Planned outages** (🗓 Schedule, `/schedule`; Lviv region only): outages of your
-  group for today and tomorrow, time left until the next switch, the source and its
-  update time. The next outage is also shown in the summary.
-- **`/live`**: one message that refreshes every minute; `/stop` (or the button) turns it off.
-  It switches itself off after 2 hours to protect the API quota, and survives bot restarts.
-- **Notifications** (checked every 3 minutes):
-  - grid power lost / restored (with the outage duration);
-  - battery below a threshold, 30% by default, changed with `/threshold 25`;
-  - no data from the inverter for 15+ minutes (e.g. the router lost power too);
-  - 30 minutes before a planned outage and before the power is due back;
-  - the schedule of your group changed, or tomorrow's schedule was published;
-  - "off schedule": the grid is down although the schedule says it should be up;
-  - high load during an outage, above 2000 W by default, changed with `/load 2500`
-    (repeated after 20 minutes at the earliest, and only if the load dropped in between);
-  - during an outage the forecast changed from "will last" to "will not last" (once).
+**📱 Mini App.** One phone screen, no scrolling: power on or off, battery, forecast, and
+today's and tomorrow's outages on a timeline. The last 24 hours and the alert thresholds are
+one tap away.
 
-  Each event is sent once. The last state is stored in a JSON file, so a restart
-  does not repeat or miss alerts.
-- **Private**: only chat ids from the whitelist get answers; everybody else is ignored.
-- **Robust**: request timeouts, retries with exponential backoff, automatic re-login
-  when the token expires, friendly error messages instead of crashes, logs to file
-  and console.
+**⏳ Battery forecast.** Uses the average load of the last 20 minutes, the energy above the
+inverter's shutdown level and the schedule. If the battery will not last, the bot says which
+load would.
+
+**🗓 Outage schedule.** Lviv region, by outage group, from the official source with a
+fallback.
+
+**🔔 Notifications.** Each event is reported once, also after a restart:
+
+| Event | When |
+|---|---|
+| Power lost / restored | with the forecast, or with the length of the outage |
+| Planned switch ahead | 30 minutes before the power goes off or comes back |
+| Schedule changed or published | only if the upcoming hours of your group differ |
+| Outage not in the schedule | the power is off although it should be on |
+| Battery will no longer last | the forecast turned from "yes" to "no" during an outage |
+| High load on the battery | above 2000 W, adjustable |
+| Low battery | below 30%, adjustable |
+| No data from the inverter | for 15 minutes, for example if the router lost power |
+
+**🔒 Private.** Only whitelisted Telegram users get answers. The Mini App checks Telegram's
+signature on every request.
+
+<details>
+<summary><b>Commands</b></summary>
+
+| Command | Shows or does |
+|---|---|
+| `/start` | the panel button (Worker) or the menu (Python) |
+| `/all`, `/battery`, `/grid`, `/load` | summary, battery, grid, house load |
+| `/forecast` | will the battery last |
+| `/schedule` | outages for today and tomorrow |
+| `/live`, `/stop` | one message refreshed every minute, for up to 2 hours |
+| `/threshold 25` | low battery alert, % |
+| `/load 2500` | high load alert, W |
+
+</details>
+
+## Two implementations
+
+| | Cloudflare Workers (`worker/`) | Python (`deye_bot/`) |
+|---|---|---|
+| Stack | TypeScript, no runtime dependencies | aiogram 3, httpx |
+| Telegram | webhook | long polling |
+| Background work | cron trigger every minute | asyncio tasks |
+| State | D1 (SQLite) | JSON file with atomic writes |
+| Interface | Mini App and commands | inline buttons and commands |
+| Hosting | free plan, no server | any machine with Python |
+
+Forecast, schedule and notification rules are the same in both. Run only one at a time:
+Telegram delivers updates either to a webhook or to long polling.
 
 ## How it works
 
+```mermaid
+flowchart LR
+    TG["Telegram chat"] -- webhook --> W
+    APP["Mini App"] -- "signed requests" --> W
+    CRON["Cron, every minute"] --> W
+    W["Cloudflare Worker"] --> D1[("D1: state, 24 h history")]
+    W --> DEYE["Deye Cloud OpenAPI"]
+    W --> LOE["Lvivoblenergo schedule"]
+    LOE -. "if it fails" .-> MIRROR["Volunteer mirror"]
+    W -- notifications --> TG
 ```
-Telegram  <──long polling──>  aiogram Dispatcher ── handlers.py (menu, /live, /threshold, /load)
-                                     │
-                       monitor.py (notifications, /live updater)
-                                     │
-                    deye_client.py ── 60 s cache ── Deye Cloud OpenAPI
-                                     │
-                    storage.py ── data/state.json
-```
 
-All callers (buttons, `/live`, the monitor) share one cached snapshot, so the
-cloud is asked at most about once a minute. The cloud itself refreshes data every
-1–5 minutes, so polling faster would only waste the
-[API quota](https://developer.deyecloud.com/best-practices) (preliminary: 100k calls per month, 60 per minute).
+A few decisions worth knowing about:
 
-Deye Cloud endpoints used:
+- **Grid state** comes from the grid frequency or voltage the inverter measures. Zero import
+  alone is not treated as an outage.
+- **D1 instead of KV.** KV is eventually consistent, so a cron run could read an old "power
+  is on" flag and repeat a notification.
+- **Nothing is guessed.** Old data gives no forecast, an outage outside the schedule gets no
+  invented return time, and a schedule the parser does not understand counts as a failure.
+- **Alerts do not flap.** Low battery re-arms 5% above the threshold; high load repeats after
+  20 minutes at the earliest and only if the load dropped in between.
 
-| Endpoint | When | Used for |
-|---|---|---|
-| `POST /v1.0/account/token` | start, token expiry | access token (password is sent sha256-hashed) |
-| `POST /v1.0/station/list` | once | station id |
-| `POST /v1.0/station/device` | once | inverter serial number |
-| `POST /v1.0/station/latest` | each poll | battery SOC and power, load, grid import, last update time |
-| `POST /v1.0/device/latest` | each poll | inverter measure points: grid frequency/voltage, UPS load |
-| `POST /v1.0/device/measurePoints` | probe script only | list of keys your inverter reports |
+<details>
+<summary><b>Mini App security</b></summary>
 
-### Outage schedule
+The page at `/app` is public but holds no data. Every request to `/api/` carries the
+`initData` that Telegram gave the page. The Worker checks its HMAC signature with the bot
+token, rejects data older than 24 hours and answers only users from `ALLOWED_CHAT_IDS`. This
+happens before the database or Deye Cloud is touched. The webhook is protected by Telegram's
+secret token header.
 
-| Source | Official | Used |
-|---|---|---|
-| [poweron.loe.lviv.ua](https://poweron.loe.lviv.ua/) backend, `api.loe.lviv.ua/api/menu_items/238` (today) and `/256` (tomorrow) | yes, but undocumented | first |
-| [OE_OUTAGE_DATA](https://github.com/yaroslav2901/OE_OUTAGE_DATA), a volunteer mirror on GitHub | no | when the official one fails or changes its format |
+</details>
 
-- Both are checked every 10 minutes at most. The bot always names the source and
-  the time of the schedule.
-- If both fail, the last saved schedule is shown with a warning. An answer the parser
-  does not understand counts as a failure, it is never guessed.
-- The operator often reissues a schedule without changes. The bot writes only when
-  the upcoming hours of your group are different.
-- The "off schedule" check uses the time of the inverter data and allows 10 minutes
-  around every switch.
-- The schedule covers planned hourly outages only, not emergency ones.
+<details>
+<summary><b>Data sources</b></summary>
 
-## Project structure
+**Deye Cloud** refreshes its data every 1–5 minutes. All callers share a 60-second cache to
+save the [API quota](https://developer.deyecloud.com/best-practices).
 
-```
-deye_bot/
-  config.py        settings from .env, validation
-  deye_client.py   Deye Cloud client: auth, token refresh, retries, cache
-  outage_schedule.py  planned outages: sources, parsers, fallback, time math
-  metrics.py       battery flow, runtime estimate, grid and UPS detection
-  forecast.py      "will it last until the power is back" and the high-load rule
-  formatters.py    message texts
-  keyboards.py     inline keyboards
-  handlers.py      commands, buttons, chat whitelist
-  monitor.py       background notifications and the /live updater
-  storage.py       JSON state with atomic writes
-  tg.py            Telegram helpers (safe edit, broadcast)
-  probe.py         prints raw API responses with personal data masked
-  setup_env.py     interactive .env wizard
-  main.py          entry point
-tests/             pytest, Deye API mocked with respx
+| Endpoint | Used for |
+|---|---|
+| `POST /account/token` | access token (the password is sent sha256-hashed) |
+| `POST /station/list`, `/station/device` | station id and inverter serial number, once |
+| `POST /station/latest` | battery, load, grid import |
+| `POST /device/latest` | grid frequency and voltage, UPS load |
 
-worker/            the same bot for Cloudflare Workers (TypeScript)
-  src/index.ts     fetch (Telegram webhook) and scheduled (cron) handlers
-  src/deye.ts      Deye Cloud client, token and station cached in D1
-  src/outage.ts    planned outages: sources, parsers, fallback
-  src/forecast.ts  battery forecast and the high-load rule
-  src/monitor.ts   notifications and /live
-  src/handlers.ts  commands, buttons, chat whitelist
-  src/state.ts     state in a D1 key-value table
-  src/format.ts    message texts
-  scripts/         upload secrets from .env, set the webhook
-  test/            Vitest, Deye and Telegram faked
-```
+**Outage schedule**, checked every 10 minutes at most:
+
+1. [poweron.loe.lviv.ua](https://poweron.loe.lviv.ua/) backend by Lvivoblenergo: official,
+   but undocumented.
+2. [OE_OUTAGE_DATA](https://github.com/yaroslav2901/OE_OUTAGE_DATA), a volunteer mirror, when
+   the first one fails.
+
+If both fail, the last saved schedule is shown with a warning.
+
+</details>
 
 ## Setup
 
-### 1. Deye Cloud API keys
+### 1. Get the keys
 
-1. Sign in at <https://developer.deyecloud.com> with your Deye Cloud account.
-2. Open **Application** and create an application. Choose the data center of your
-   account (Europe for Ukraine and the EU).
-3. Copy the **AppID** and **AppSecret**.
-4. You also need the email and password you use in the Deye Cloud app.
+- **Deye Cloud:** sign in at [developer.deyecloud.com](https://developer.deyecloud.com),
+  open **Application**, create one in the data center of your account (Europe for Ukraine and
+  the EU) and copy the **AppID** and **AppSecret**.
+- **Telegram:** create a bot with [@BotFather](https://t.me/BotFather) and copy the token.
+  [@userinfobot](https://t.me/userinfobot) tells you your numeric id.
 
-Base URLs: Europe `https://eu1-developer.deyecloud.com/v1.0`,
-US `https://us1-developer.deyecloud.com/v1.0`.
-An `auth invalid appId` error usually means the app was created in another region.
-
-### 2. Telegram bot and your chat id
-
-1. Open [@BotFather](https://t.me/BotFather), send `/newbot`, choose a name and a
-   username. Copy the token.
-2. Find your chat id: send any message to [@userinfobot](https://t.me/userinfobot);
-   it replies with your numeric `Id`.
-3. Open your new bot and press **Start** once, otherwise it cannot message you.
-
-### 3. Configuration
-
-Copy `.env.example` to `.env` and fill it in. `.env` is in `.gitignore`;
-never commit it.
-
-The easiest way is the interactive wizard: it asks for each value in the terminal
-(secrets are typed hidden) and writes `.env` readable only by you:
-
-```bash
-.venv/bin/python -m deye_bot.setup_env
-```
-
-| Variable | Required | Default | Meaning |
-|---|---|---|---|
-| `TELEGRAM_BOT_TOKEN` | yes | | token from @BotFather |
-| `DEYE_APP_ID`, `DEYE_APP_SECRET` | yes | | Deye Cloud application keys |
-| `DEYE_EMAIL`, `DEYE_PASSWORD` | yes | | Deye Cloud account login |
-| `DEYE_BASE_URL` | no | EU URL | API base URL of your region |
-| `ALLOWED_CHAT_IDS` | yes | | comma-separated chat ids allowed to use the bot |
-| `BATTERY_CAPACITY_KWH` | no | `5.12` | usable battery capacity |
-| `LOW_BATTERY_THRESHOLD` | no | `30` | low battery alert, % (`/threshold` overrides it) |
-| `BATTERY_MIN_SOC` | no | `20` | charge at which the inverter shuts down (its "Shutdown %"), % |
-| `BATTERY_EFFICIENCY` | no | `0.9` | share of the battery energy that reaches the load |
-| `HIGH_LOAD_W` | no | `2000` | high load warning during an outage, W (`/load 2500` overrides it) |
-| `OUTAGE_GROUP` | no | off | your Lvivoblenergo outage group, `1.1` to `6.2` |
-| `OUTAGE_NOTIFY_BEFORE_MIN` | no | `30` | reminder before a planned switch, minutes |
-| `TZ_NAME` | no | `Europe/Kyiv` | time zone for displayed times |
-| `MONITOR_INTERVAL_SECONDS` | no | `180` | notification check interval |
-| `LIVE_MAX_MINUTES` | no | `120` | `/live` switches off after this |
-| `STALE_ALERT_MINUTES` | no | `15` | "no data from the inverter" alert |
-| `GRID_SIGNAL_KEY`, `UPS_LOAD_KEY` | no | auto | exact measure point keys, see below |
-| `LOG_LEVEL` | no | `INFO` | `DEBUG` for more detail |
-
-### 4. Run locally
-
-Requires Python 3.11+.
+### 2. Configure
 
 ```bash
 git clone https://github.com/bbrokersha/deye-bot.git
 cd deye-bot
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-cp .env.example .env   # then fill it in
-.venv/bin/python deye_bot/main.py
+cp .env.example .env    # then fill it in; .env is never committed
 ```
 
-Send `/start` to your bot. Stop with `Ctrl+C`. Logs go to the console and to
-`logs/bot.log`.
+Required: `TELEGRAM_BOT_TOKEN`, `DEYE_APP_ID`, `DEYE_APP_SECRET`, `DEYE_EMAIL`,
+`DEYE_PASSWORD`, `ALLOWED_CHAT_IDS`.
 
-### 5. Check what your inverter reports (optional)
+<details>
+<summary><b>Optional settings</b></summary>
 
-```bash
-.venv/bin/python -m deye_bot.probe > probe.txt
-```
+The Python version reads all of them from `.env`. For the Worker they live in `[vars]` of
+[worker/wrangler.toml](worker/wrangler.toml), except the two `OUTAGE_` ones, which are
+uploaded from `.env` so your group is not published.
 
-This prints the raw responses of the endpoints above; serial numbers, station
-name, address and coordinates are masked. Grid presence and UPS load are
-auto-detected by measure point names (`grid` + `freq`/`volt`, `ups`). If your
-inverter names them differently, put the exact keys from `device/latest` into
-`GRID_SIGNAL_KEY` / `UPS_LOAD_KEY`.
+| Variable | Default | Meaning |
+|---|---|---|
+| `OUTAGE_GROUP` | off | Lvivoblenergo outage group, `1.1` to `6.2` |
+| `OUTAGE_NOTIFY_BEFORE_MIN` | `30` | reminder before a planned switch, minutes |
+| `BATTERY_CAPACITY_KWH` | `5.12` | battery capacity |
+| `BATTERY_MIN_SOC` | `20` | charge at which the inverter shuts down (its "Shutdown %") |
+| `BATTERY_EFFICIENCY` | `0.9` | share of the battery energy that reaches the load |
+| `LOW_BATTERY_THRESHOLD` | `30` | low battery alert, % |
+| `HIGH_LOAD_W` | `2000` | high load alert during an outage, W |
+| `STALE_ALERT_MINUTES` | `15` | "no data from the inverter" alert |
+| `LIVE_MAX_MINUTES` | `120` | `/live` switches itself off after this |
+| `DEYE_BASE_URL` | Europe | API address of your region |
+| `TZ_NAME` | `Europe/Kyiv` | time zone |
+| `GRID_SIGNAL_KEY`, `UPS_LOAD_KEY` | auto | exact measure point keys, see below |
+| `MONITOR_EVERY_MINUTES` | `3` | check interval, Worker only |
+| `MONITOR_INTERVAL_SECONDS` | `180` | check interval, Python only |
+| `LOG_LEVEL` | `INFO` | Python only |
 
-## Deploy to PythonAnywhere
+If grid state or UPS load is not detected, run `python -m deye_bot.probe` (after the Python
+setup below). It prints what your inverter reports, with personal data masked. Put the exact
+keys into `GRID_SIGNAL_KEY` and `UPS_LOAD_KEY`.
 
-Always-on tasks need a paid account. One task is enough.
+</details>
 
-1. **Clone.** Open a **Bash console** (Dashboard → Consoles → Bash):
+### 3. Deploy to Cloudflare Workers
 
-   ```bash
-   git clone https://github.com/bbrokersha/deye-bot.git ~/deye-bot
-   ```
-
-2. **Virtualenv and dependencies:**
-
-   ```bash
-   mkvirtualenv --python=/usr/bin/python3.11 deye-bot
-   pip install -r ~/deye-bot/requirements.txt
-   ```
-
-   The environment lands in `/home/<user>/.virtualenvs/deye-bot`. Any Python 3.11+
-   available on your PythonAnywhere system image works.
-
-3. **Configuration.** Create `.env` next to the code (or upload it on the **Files** tab):
-
-   ```bash
-   cp ~/deye-bot/.env.example ~/deye-bot/.env
-   nano ~/deye-bot/.env
-   ```
-
-4. **Test run** in the console: start the bot, press a button in Telegram, stop it
-   with `Ctrl+C`. Only one copy may poll Telegram at a time, so always stop the
-   console run (and any local copy) before starting the task.
-
-   ```bash
-   ~/.virtualenvs/deye-bot/bin/python ~/deye-bot/deye_bot/main.py
-   ```
-
-5. **Always-on task.** Open the **Tasks** tab, find **Always-on tasks** and create a
-   task with this command (replace `<user>` with your username):
-
-   ```
-   /home/<user>/.virtualenvs/deye-bot/bin/python /home/<user>/deye-bot/deye_bot/main.py
-   ```
-
-   The bot does not depend on the working directory: `.env`, `data/` and `logs/` are
-   found next to the code.
-
-6. **Logs.** In the task list, open the task's log (the log link next to the task):
-   it shows the console output and crash tracebacks. The bot's own log with rotation
-   is `~/deye-bot/logs/bot.log`:
-
-   ```bash
-   tail -f ~/deye-bot/logs/bot.log
-   ```
-
-7. **Update the code:**
-
-   ```bash
-   cd ~/deye-bot && git pull
-   pip install -r requirements.txt   # only if requirements changed (virtualenv active)
-   ```
-
-   Then restart the task on the **Tasks** tab (the restart button next to it).
-
-### Restarts
-
-PythonAnywhere restarts always-on tasks after a crash or server maintenance. The
-bot is built for that: it starts without any manual steps, logs in to Deye Cloud
-again, restores notification state and `/live` sessions from `data/state.json`,
-and does not repeat notifications that were already sent. Unrecoverable errors
-(invalid token, broken `.env`) are written to the log with a clear message.
-
-## Deploy to Cloudflare Workers
-
-The `worker/` folder is a port of the bot to [Cloudflare Workers](https://workers.cloudflare.com).
-Telegram sends updates to the Worker through a webhook; a cron trigger runs every
-minute to refresh `/live` messages and, every `MONITOR_EVERY_MINUTES` (3 by default),
-to check for notifications. State, the Deye token and the station id are kept in a
-[D1](https://developers.cloudflare.com/d1/) database that Wrangler creates on the
-first deploy. Everything fits in the free plan.
-
-Requirements: Node.js 20+, a Cloudflare account, and a filled `.env` in the project
-root (see [Configuration](#3-configuration)); the scripts read secrets from it.
+Needs Node.js 20+ and a free Cloudflare account.
 
 ```bash
 cd worker
 npm install
-npx wrangler login          # opens the browser once
-npm run deploy              # creates the D1 database and prints the Worker URL
-npm run secrets             # uploads the secrets from ../.env
+npx wrangler login
+npm run deploy          # creates the D1 database, prints the Worker URL
+npm run secrets         # uploads the secrets from ../.env
 npm run webhook https://deye-bot.<your-subdomain>.workers.dev
 ```
 
-Stop the Python bot first: Telegram delivers updates either by webhook or by long
-polling, not both. `npm run webhook delete` switches back.
+Send `/start` to the bot and open **📱 Панель**. The Mini App needs no registration in
+BotFather; its button works in private chats, not in groups.
 
-Settings that are not secret (battery capacity, threshold, time zone, intervals)
-live in `[vars]` in [worker/wrangler.toml](worker/wrangler.toml); change them and run
-`npm run deploy` again. `DEYE_BASE_URL` there must match your region.
-`OUTAGE_GROUP` and `OUTAGE_NOTIFY_BEFORE_MIN` are taken from `.env` by `npm run secrets`,
-so your outage group does not end up in the repository.
+Later, `npm run deploy` is enough to update. `npx wrangler tail` shows live logs and
+`npm run webhook info` the webhook status.
 
-Useful commands:
+<details>
+<summary><b>Or run the Python version</b></summary>
+
+If the Worker was used before, run `npm run webhook delete` in `worker/` first.
 
 ```bash
-npx wrangler tail           # live logs
-npm run webhook info        # webhook status and last delivery error
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python deye_bot/main.py
 ```
 
-The webhook is protected by Telegram's secret token header: the Worker derives it
-from the bot token and rejects requests without it.
+`.venv/bin/python -m deye_bot.setup_env` is an interactive way to fill in `.env`.
+
+To keep it running on [PythonAnywhere](https://www.pythonanywhere.com) (always-on tasks need
+a paid account), clone the repository there, create the virtualenv and `.env` the same way,
+and add an always-on task:
+
+```
+/home/<user>/deye-bot/.venv/bin/python /home/<user>/deye-bot/deye_bot/main.py
+```
+
+After `git pull`, restart the task. State is kept in `data/state.json`, logs in
+`logs/bot.log`, so a restart neither repeats nor loses notifications.
+
+</details>
 
 ## Tests
 
 ```bash
+# Python
 .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest
+
+# Worker
+cd worker && npm test && npm run typecheck
 ```
 
-The Deye Cloud API is mocked with [respx](https://lundberg.github.io/respx/), and
-Telegram with a fake session that runs updates through the real aiogram Dispatcher.
-Covered: login and token re-use, re-login on an expired or rejected token, retries
-on timeouts and 5xx, cache TTL, API errors; notification logic across restarts;
-`/live`; the chat whitelist; message texts; outage schedule parsers on saved real
-responses (`tests/fixtures/outage/`, shared with the Worker), fallback and reminders.
+Deye Cloud and Telegram are faked. Schedule parsers run on saved real responses shared by both
+versions, and the Worker tests follow a setting from the signed Mini App request through the
+database and cron to the Telegram message. GitHub Actions runs everything on each push.
 
-The Worker has its own suite:
+<details>
+<summary><b>Project structure</b></summary>
 
-```bash
-cd worker
-npm test
-npm run typecheck
+```
+worker/                 Cloudflare Workers version
+  src/index.ts          webhook, Mini App and cron entry points
+  src/app.html          Mini App page, no build step
+  src/webapp.ts         Mini App API: signature check, data, settings
+  src/monitor.ts        notifications and /live
+  src/forecast.ts       battery forecast and the high-load rule
+  src/outage.ts         outage schedule: sources, parsers, time math
+  src/deye.ts           Deye Cloud client
+  src/state.ts          state in D1
+  src/handlers.ts       commands and the whitelist
+  src/format.ts         message texts
+
+deye_bot/               Python version, split the same way
+tests/                  Python tests and shared schedule fixtures
 ```
 
-## Notes and limitations
+</details>
 
-- The outage schedule works only for Lvivoblenergo (Lviv and the region). Its API is
-  undocumented and may change without notice.
-- The bot reads only what Deye Cloud has. If the inverter or its Wi-Fi logger has
-  no internet (for example, the router is not on a UPS), the cloud stops updating
-  and the bot reports stale data instead of a definite outage.
-- The OpenAPI does not document the sign of `batteryPower`; the bot prefers the
-  unambiguous `chargePower` / `dischargePower` and falls back to `batteryPower`
-  with the Deye convention "positive = discharging".
-- If the inverter reports no grid frequency or voltage, the grid is detected only
-  by import power. Zero import is then shown as "unknown" and does not trigger
-  outage alerts.
-- Runtime estimates count only the energy above `BATTERY_MIN_SOC`, times
-  `BATTERY_EFFICIENCY`, so set the former to the inverter's shutdown SOC. They are
-  estimates: the load changes, and the cloud data is a few minutes old, so a short
-  peak such as a kettle may be missed.
+## Limitations
+
+- The outage schedule covers only Lvivoblenergo and only planned outages. Its API is
+  undocumented and may change.
+- Data is a few minutes old, so a short peak such as a kettle can be missed.
+- If the router or the inverter's Wi-Fi logger loses power, the cloud gets no data. The bot
+  then reports missing data, not an outage. Power the router from the inverter.
+- The forecast is an estimate based on the recent load.
 
 ## Acknowledgements
 
-The [hass-deyecloud](https://github.com/heavenknows1978/hass-deyecloud) Home Assistant
-integration helped to confirm how the Deye Cloud OpenAPI behaves in practice.
+[hass-deyecloud](https://github.com/heavenknows1978/hass-deyecloud) helped to confirm how the
+Deye Cloud OpenAPI behaves in practice.
 
 ## License
 
