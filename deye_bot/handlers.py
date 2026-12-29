@@ -61,7 +61,7 @@ async def render_view(
 ) -> str:
     """Fetch data (cached) and build the text for a view. Never raises on cloud errors."""
     opts = formatters.DisplayOptions.from_settings(settings)
-    schedule = await outages.update() if view in ("schedule", "all") else None  # cached for 10 minutes
+    schedule = await outages.update() if view in ("schedule", "all", "forecast") else None  # cached for 10 minutes
     if view == "schedule":
         if schedule is None:
             return "Графік не налаштовано: вкажіть OUTAGE_GROUP у файлі .env"
@@ -71,8 +71,10 @@ async def render_view(
     except Exception as exc:  # the bot must answer even if the cloud is down
         log.warning("Could not fetch Deye data: %s", exc, exc_info=not isinstance(exc, DeyeError))
         return formatters.render_error(exc)
-    if view == "all":
-        return formatters.render_all(snapshot, opts, schedule=schedule)
+    if view in ("all", "forecast"):
+        return formatters.VIEWS[view](snapshot, opts, schedule=schedule, samples=storage.state.load_samples)
+    if view == "load":
+        return formatters.render_load(snapshot, opts, high_load_w=storage.state.high_load_w)
     return formatters.VIEWS[view](snapshot, opts)
 
 
@@ -195,6 +197,23 @@ async def cmd_threshold(message: Message, command: CommandObject, storage: Stora
 
 
 # --------------------------------------------------------------------------- #
+# /load <watts>
+# --------------------------------------------------------------------------- #
+
+
+async def cmd_load_threshold(message: Message, command: CommandObject, storage: Storage) -> None:
+    arg = (command.args or "").strip().lower().removesuffix("вт").removesuffix("w").strip()
+    if not arg.isdecimal() or not 100 <= int(arg) <= 20000:
+        await message.answer("Вкажіть поріг у ватах від 100 до 20000, наприклад: <code>/load 2500</code>")
+        return
+    storage.state.high_load_w = int(arg)
+    storage.state.high_load_armed = True
+    storage.state.high_load_at = None
+    storage.save()
+    await message.answer(f"✅ Поріг великого навантаження: <b>{formatters.format_power(int(arg))}</b>")
+
+
+# --------------------------------------------------------------------------- #
 # Wiring
 # --------------------------------------------------------------------------- #
 
@@ -205,6 +224,8 @@ def create_router() -> Router:
     router.message.register(cmd_start, CommandStart())
     router.message.register(cmd_start, Command("menu"))
     router.message.register(cmd_help, Command("help"))
+    # "/load 2500" sets the threshold, a bare "/load" falls through to the view.
+    router.message.register(cmd_load_threshold, Command("load", magic=F.args))
     router.message.register(cmd_view, Command(*VIEW_BUTTONS, "schedule"))
     router.message.register(cmd_live, Command("live"))
     router.message.register(cmd_stop, Command("stop"))

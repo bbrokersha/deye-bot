@@ -84,6 +84,7 @@ export const VIEW_BUTTONS = {
   grid: "⚡ Мережа",
   load: "🏠 Навантаження",
   all: "📊 Все",
+  forecast: "⏳ Чи вистачить?",
 } as const;
 
 export const SCHEDULE_BUTTON = "🗓 Графік";
@@ -92,8 +93,9 @@ const button = (text: string, data: string): InlineButton => ({ text, callback_d
 
 export function mainMenu(withSchedule = false): Keyboard {
   const buttons = Object.entries(VIEW_BUTTONS).map(([view, label]) => button(label, `nav:${view}`));
-  const rows = [buttons.slice(0, 2), buttons.slice(2, 4)];
-  if (withSchedule) rows.push([button(SCHEDULE_BUTTON, "nav:schedule")]);
+  if (withSchedule) buttons.push(button(SCHEDULE_BUTTON, "nav:schedule"));
+  const rows: InlineButton[][] = [];
+  for (let i = 0; i < buttons.length; i += 2) rows.push(buttons.slice(i, i + 2));
   return { inline_keyboard: rows };
 }
 

@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
 
-from deye_bot import formatters, keyboards, metrics
+from deye_bot import forecast, formatters, keyboards, metrics
 from deye_bot.config import Settings
 from deye_bot.deye_client import DeyeClient, DeyeError, Snapshot
 from deye_bot.outage_schedule import (
@@ -103,9 +103,54 @@ class Monitor:
         messages: list[str] = []
         messages += self._check_stale(fresh or last, now, have_fresh=fresh is not None)
         if fresh is not None:
+            self._record_load(fresh)
             messages += self._check_grid(fresh, now)
             messages += self._check_battery(fresh)
+            messages += self._check_high_load(fresh, now)
+            messages += self._check_forecast(fresh, now)
         return messages
+
+    def _record_load(self, snapshot: Snapshot) -> None:
+        state = self._storage.state
+        watts = forecast.current_load(snapshot, self._settings.ups_load_key)
+        state.load_samples = forecast.add_sample(state.load_samples, forecast.data_time(snapshot), watts)
+
+    def _forecast(self, snapshot: Snapshot, now: datetime) -> forecast.Forecast:
+        state = self._storage.state
+        return formatters.forecast_for(snapshot, self._opts, now, state.schedule, state.load_samples)
+
+    def _check_high_load(self, snapshot: Snapshot, now: datetime) -> list[str]:
+        state = self._storage.state
+        grid = metrics.grid_status(snapshot, self._settings.grid_signal_key).state
+        if grid == "on":
+            state.high_load_armed = True
+        watts = forecast.current_load(snapshot, self._settings.ups_load_key)
+        if grid != "off" or watts is None or forecast.is_stale(snapshot, now):
+            return []
+        threshold = state.high_load_w or self._settings.high_load_w
+        alert, state.high_load_armed = forecast.check_high_load(
+            watts, threshold, state.high_load_armed, state.high_load_at, now
+        )
+        if not alert:
+            return []
+        state.high_load_at = now
+        return [formatters.notify_high_load(watts, snapshot, self._opts, threshold)]
+
+    def _check_forecast(self, snapshot: Snapshot, now: datetime) -> list[str]:
+        """Tell once per outage that the battery no longer lasts until the power is back."""
+        state = self._storage.state
+        grid = metrics.grid_status(snapshot, self._settings.grid_signal_key).state
+        if grid == "on":
+            state.forecast_ok = state.forecast_warned = False
+        if grid != "off":
+            return []
+        fc = self._forecast(snapshot, now)
+        if fc.enough:
+            state.forecast_ok = True
+        elif fc.enough is False and state.forecast_ok and not state.forecast_warned:
+            state.forecast_warned = True
+            return [formatters.notify_forecast_short(fc, self._opts, now)]
+        return []
 
     def _check_stale(self, snapshot: Snapshot | None, now: datetime, *, have_fresh: bool) -> list[str]:
         state = self._storage.state
@@ -155,7 +200,8 @@ class Monitor:
             state.grid_off_since = None
         else:
             state.grid_off_since = at
-            text = formatters.notify_grid_off(snapshot, self._opts, at, report)
+            line = formatters.forecast_line(self._forecast(snapshot, now), self._opts, now)
+            text = formatters.notify_grid_off(snapshot, self._opts, at, report, line)
         log.info("Grid is now %s", "on" if is_on else "off")
         return [text]
 
@@ -319,7 +365,8 @@ class LiveUpdater:
             if snapshot is None:
                 return formatters.render_error(exc)
             log.warning("Live: using last known data: %s", exc)
-        return formatters.render_live(snapshot, self._opts, schedule=self._storage.state.schedule)
+        state = self._storage.state
+        return formatters.render_live(snapshot, self._opts, schedule=state.schedule, samples=state.load_samples)
 
     async def start(self, chat_id: int) -> None:
         """Send a new live message (replacing a previous live session in this chat)."""
@@ -337,8 +384,10 @@ class LiveUpdater:
         self._storage.save()
 
         snapshot = self._deye.last_snapshot
-        schedule = self._storage.state.schedule
-        text = formatters.render_all(snapshot, self._opts, schedule=schedule) if snapshot else "Live"
+        state = self._storage.state
+        text = "Live"
+        if snapshot:
+            text = formatters.render_all(snapshot, self._opts, schedule=state.schedule, samples=state.load_samples)
         try:
             await edit_message(self._bot, chat_id, session.message_id, f"{text}\n\n{note}")
         except (MessageGone, TelegramAPIError) as exc:

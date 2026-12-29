@@ -28,10 +28,14 @@ type Screen = f.View | "schedule";
 const isScreen = (app: App, name: string): name is Screen => f.isView(name) || (name === "schedule" && !!app.cfg.outageGroup);
 
 async function renderScreen(app: App, view: Screen): Promise<string> {
-  if (view === "schedule" || view === "all") await updateSchedule(app); // cached, normally refreshed by cron
+  if (view === "schedule" || view === "all" || view === "forecast") await updateSchedule(app); // cached, normally refreshed by cron
   if (view === "schedule") return f.renderSchedule(app.state.schedule!, app.cfg, app.now(), app.state.offSchedule);
   try {
-    return f.VIEWS[view](await app.deye.getSnapshot(), app.cfg, app.now(), app.state.schedule);
+    const snapshot = await app.deye.getSnapshot();
+    const { schedule, loadSamples, highLoadW } = app.state;
+    if (view === "load") return f.renderLoad(snapshot, app.cfg, app.now(), highLoadW);
+    if (view === "all" || view === "forecast") return f.VIEWS[view](snapshot, app.cfg, app.now(), schedule, loadSamples);
+    return f.VIEWS[view](snapshot, app.cfg, app.now());
   } catch (err) {
     console.warn("Could not fetch Deye data:", (err as Error).message);
     return f.renderError(err);
@@ -57,6 +61,8 @@ async function onCommand(app: App, chatId: number, text: string): Promise<void> 
 
   if (command === "start" || command === "menu") return void (await app.tg.send(chatId, f.MAIN_MENU_TEXT, mainMenu(!!app.cfg.outageGroup)));
   if (command === "help") return void (await app.tg.send(chatId, f.HELP_TEXT));
+  // "/load 2500" sets the threshold, a bare "/load" opens the view.
+  if (command === "load" && args) return onLoadThreshold(app, chatId, args);
   if (isScreen(app, command)) return void (await app.tg.send(chatId, await renderScreen(app, command), viewMenu(command)));
   if (command === "live") return startLive(app, chatId);
   if (command === "stop") {
@@ -80,6 +86,19 @@ async function onThreshold(app: App, chatId: number, args: string): Promise<void
   app.state.threshold = n;
   app.state.lowNotified = false; // re-arm the alert for the new threshold
   await app.tg.send(chatId, `✅ Поріг сповіщення змінено: <b>${n}%</b>`);
+}
+
+async function onLoadThreshold(app: App, chatId: number, args: string): Promise<void> {
+  const value = args.replace(/\s*(вт|w)$/i, "");
+  const n = Number(value);
+  if (!/^\d+$/.test(value) || n < 100 || n > 20000) {
+    await app.tg.send(chatId, "Вкажіть поріг у ватах від 100 до 20000, наприклад: <code>/load 2500</code>");
+    return;
+  }
+  app.state.highLoadW = n;
+  app.state.highLoadArmed = true;
+  app.state.highLoadAt = null;
+  await app.tg.send(chatId, `✅ Поріг великого навантаження: <b>${f.formatPower(n)}</b>`);
 }
 
 async function onButton(app: App, chatId: number, query: CallbackQuery): Promise<void> {

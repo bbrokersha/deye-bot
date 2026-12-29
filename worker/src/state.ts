@@ -10,6 +10,7 @@
  */
 
 import type { KeyValue } from "./deye";
+import type { LoadSample } from "./forecast";
 import type { Schedule, Slot } from "./outage";
 
 export class D1KeyValue implements KeyValue {
@@ -58,6 +59,12 @@ export interface State {
   live: Record<string, LiveSession>; // chat id -> live message
   schedule: Schedule | null; // last outage schedule
   outageNotified: OutageNotified | null; // null = first run, nothing announced yet
+  loadSamples: LoadSample[]; // last 20 minutes of load
+  highLoadW: number | null; // set with /load, null = from config
+  highLoadArmed: boolean; // load dropped since the last high-load alert
+  highLoadAt: number | null; // time of the last high-load alert
+  forecastOk: boolean; // "will last" was true during this outage
+  forecastWarned: boolean; // "will not last" was already sent
 }
 
 export const emptyState = (): State => ({
@@ -71,6 +78,12 @@ export const emptyState = (): State => ({
   live: {},
   schedule: null,
   outageNotified: null,
+  loadSamples: [],
+  highLoadW: null,
+  highLoadArmed: true,
+  highLoadAt: null,
+  forecastOk: false,
+  forecastWarned: false,
 });
 
 const SECTIONS = {
@@ -86,6 +99,8 @@ const SECTIONS = {
   "bot:threshold": (s: State) => ({ threshold: s.threshold }),
   "bot:schedule": (s: State) => ({ schedule: s.schedule }),
   "bot:outage": (s: State) => ({ outageNotified: s.outageNotified }),
+  "bot:load": (s: State) => ({ loadSamples: s.loadSamples, forecastOk: s.forecastOk, forecastWarned: s.forecastWarned }),
+  "bot:highload": (s: State) => ({ highLoadW: s.highLoadW, highLoadArmed: s.highLoadArmed, highLoadAt: s.highLoadAt }),
 } as const;
 type SectionKey = keyof typeof SECTIONS;
 

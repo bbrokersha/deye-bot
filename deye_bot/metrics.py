@@ -62,6 +62,11 @@ def stored_energy_kwh(soc: float, capacity_kwh: float) -> float:
     return capacity_kwh * max(0.0, min(soc, 100.0)) / 100
 
 
+def usable_energy_kwh(soc: float, capacity_kwh: float, min_soc: float = 0.0, efficiency: float = 1.0) -> float:
+    """Energy above the shutdown level, after inverter losses."""
+    return max(0.0, stored_energy_kwh(soc, capacity_kwh) - capacity_kwh * min_soc / 100) * efficiency
+
+
 def hours_until_empty(soc: float, capacity_kwh: float, discharge_w: float) -> float | None:
     if discharge_w <= 0:
         return None

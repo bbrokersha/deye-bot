@@ -2,10 +2,12 @@
 
 import type { Config } from "./config";
 import { DeyeApiError, DeyeAuthError, DeyeError, DeyeUnavailableError, toNumber, type DataPoint, type Snapshot } from "./deye";
+import { makeForecast, type Forecast, type LoadSample, type NoOutage } from "./forecast";
 import * as m from "./metrics";
 import { addDays, dateKey, powerExpected, upcoming, type Outage, type Schedule, type Slot, type Source } from "./outage";
 
 const STALE_AFTER_MIN = 15;
+const OFF_SCHEDULE_TITLE = "Відключення не за графіком";
 
 export const MAIN_MENU_TEXT = "☀️ <b>Моніторинг інвертора Deye</b>\n\nОберіть, що показати:";
 
@@ -16,6 +18,8 @@ export const HELP_TEXT = [
   "/battery — батарея",
   "/grid — мережа",
   "/load — навантаження",
+  "/load 2500 — поріг попередження про велике навантаження, Вт",
+  "/forecast — чи вистачить батареї до світла",
   "/all — зведення",
   "/schedule — графік планових відключень",
   "/live — повідомлення, що оновлюється щохвилини",
@@ -23,10 +27,21 @@ export const HELP_TEXT = [
   "/threshold 25 — поріг сповіщення про низький заряд",
   "",
   "Сповіщення приходять самі: коли зникає чи з'являється світло, " +
-    "коли батарея сідає нижче порога і коли від інвертора довго немає даних.",
+    "коли батарея сідає нижче порога і коли від інвертора довго немає даних. " +
+    "Під час відключення також: про велике навантаження і якщо заряду перестало вистачати.",
 ].join("\n");
 
-export type Opts = Pick<Config, "batteryCapacityKwh" | "timeZone" | "gridSignalKey" | "upsLoadKey" | "outageGroup">;
+export type Opts = Pick<
+  Config,
+  | "batteryCapacityKwh"
+  | "batteryMinSoc"
+  | "batteryEfficiency"
+  | "highLoadW"
+  | "timeZone"
+  | "gridSignalKey"
+  | "upsLoadKey"
+  | "outageGroup"
+>;
 
 // ------------------------------------------------------------------ helpers
 
@@ -95,16 +110,21 @@ function formatPoint(p: DataPoint): string {
 
 const gridLabel = (s: m.GridStatus) => ({ on: "✅ є", off: "❌ немає", unknown: "❔ невідомо" })[s.state];
 
+/** "~4 год" at this power, counting only the energy above the shutdown level. */
+function runtime(soc: number, powerW: number, o: Opts): string {
+  const energy = m.usableEnergyKwh(soc, o.batteryCapacityKwh, o.batteryMinSoc, o.batteryEfficiency);
+  return energy > 0 ? `~${formatDuration((energy * 1000) / powerW)}` : "заряд на резерві";
+}
+
 /** "76%, 🔻 розряд 410 Вт, ~9 год 30 хв" */
-export function batterySummary(s: Snapshot, o: Opts): string {
+export function batterySummary(s: Snapshot, o: Opts, withTime = true): string {
   const soc = s.batterySoc;
   const parts = [soc !== null ? `<b>${Math.round(soc)}%</b>` : "н/д"];
   const flow = m.batteryFlow(s);
   if (flow.state === "charging") parts.push(`🔌 заряд ${formatPower(flow.powerW)}`);
   if (flow.state === "discharging") {
     parts.push(`🔻 розряд ${formatPower(flow.powerW)}`);
-    const hours = soc !== null ? m.hoursUntilEmpty(soc, o.batteryCapacityKwh, flow.powerW) : null;
-    if (hours !== null) parts.push(`~${formatDuration(hours)}`);
+    if (soc !== null && withTime) parts.push(runtime(soc, flow.powerW, o));
   }
   if (flow.state === "idle") parts.push("⏸ без змін");
   return parts.join(", ");
@@ -124,8 +144,9 @@ export function renderBattery(s: Snapshot, o: Opts, now = Date.now()): string {
     if (hours !== null) lines.push(`До повного заряду: ~${formatDuration(hours)}`);
   } else if (flow.state === "discharging") {
     lines.push(`Стан: 🔻 розряджається, <b>${formatPower(flow.powerW)}</b>`);
-    const hours = soc !== null ? m.hoursUntilEmpty(soc, o.batteryCapacityKwh, flow.powerW) : null;
-    if (hours !== null) lines.push(`Вистачить на: <b>~${formatDuration(hours)}</b> за поточного споживання`);
+    if (soc !== null) {
+      lines.push(`Вистачить на: <b>${runtime(soc, flow.powerW, o)}</b> за поточного споживання (до ${o.batteryMinSoc}%)`);
+    }
   } else if (flow.state === "idle") {
     lines.push("Стан: ⏸ не заряджається і не розряджається");
   } else {
@@ -162,7 +183,7 @@ export function renderGrid(s: Snapshot, o: Opts, now = Date.now()): string {
   return lines.join("\n");
 }
 
-export function renderLoad(s: Snapshot, o: Opts, now = Date.now()): string {
+export function renderLoad(s: Snapshot, o: Opts, now = Date.now(), highLoadW: number | null = null): string {
   const lines = [
     "🏠 <b>Навантаження</b>",
     "",
@@ -176,11 +197,97 @@ export function renderLoad(s: Snapshot, o: Opts, now = Date.now()): string {
   if (flow.state === "discharging") sources.push(`• батарея: ${formatPower(flow.powerW)}`);
   if ((s.generationPower ?? 0) > m.IDLE_POWER_W) sources.push(`• сонце: ${formatPower(s.generationPower)}`);
   if (sources.length) lines.push("", "Звідки енергія:", ...sources);
+  const threshold = formatPower(highLoadW ?? o.highLoadW);
+  lines.push("", `Попередження без світла: понад ${threshold} (змінити: <code>/load 2500</code>)`);
   lines.push("", formatFreshness(s.updatedAt, o.timeZone, now));
   return lines.join("\n");
 }
 
-export function renderAll(s: Snapshot, o: Opts, now = Date.now(), schedule: Schedule | null = null): string {
+/** The short answer for the summary and the "power is off" message. */
+export function forecastLine(fc: Forecast, o: Opts, now: number): string {
+  if (fc.problem === "stale") return "⏳ Прогноз: дані застаріли, не рахую";
+  if (fc.problem === "no_soc" || fc.problem === "no_load") return "⏳ Прогноз: бракує даних";
+  if (fc.problem === "idle_load") return "⏳ Прогноз: навантаження майже нульове, час не рахую";
+
+  const lasts = fc.hours ? `батареї на ~${formatDuration(fc.hours)}` : `заряд уже на резерві (${o.batteryMinSoc}%)`;
+  if (!fc.outage) return `⏳ ${lasts[0].toUpperCase()}${lasts.slice(1)}`;
+  const mark = fc.enough ? "✅ так" : "❌ ні";
+  let text: string;
+  if (fc.grid === "off") {
+    text = `⏳ Чи вистачить до світла: <b>${mark}</b>, ${lasts}, за графіком увімкнуть ${clockWithDay(fc.outage.to, o, now)}`;
+  } else {
+    const when = fc.outage.from > now ? `о ${formatClock(fc.outage.from, o.timeZone, now)}` : "за графіком";
+    text = `⏳ На відключення ${when}: <b>${mark}</b>, ${lasts}`;
+  }
+  if (fc.maxLoadW) text += ` (щоб дотягнути: до ${formatPower(fc.maxLoadW)})`;
+  return text;
+}
+
+const NO_OUTAGE_NOTES: Partial<Record<NoOutage, string>> = {
+  no_schedule: "Часу відключення чи увімкнення не знаю: немає даних графіка.",
+  none_planned: "Планових відключень попереду не заплановано.",
+  off_schedule: `⚠️ <b>${OFF_SCHEDULE_TITLE}</b>: коли ввімкнуть, невідомо.`,
+  overdue: "За графіком світло вже мало з'явитися: коли ввімкнуть, невідомо.",
+  grid_unknown: "Чи є зараз світло, визначити не вдалося.",
+};
+
+export function renderForecast(
+  s: Snapshot,
+  o: Opts,
+  now = Date.now(),
+  schedule: Schedule | null = null,
+  samples: LoadSample[] = [],
+): string {
+  const fc = makeForecast(s, o, now, schedule, samples);
+  const lines = ["⏳ <b>Чи вистачить батареї?</b>", "", `Світло: <b>${gridLabel(m.gridStatus(s, o.gridSignalKey))}</b>`];
+  const done = () => [...lines, "", formatFreshness(s.updatedAt, o.timeZone, now)].join("\n");
+
+  if (fc.problem === "stale") {
+    lines.push("", "Дані застарілі, тому прогноз не роблю: заряд і споживання вже могли змінитися.");
+    return done();
+  }
+  if (fc.soc === null) {
+    lines.push("", "Інвертор не передав заряд батареї, порахувати не можу.");
+    return done();
+  }
+
+  lines.push(`Заряд: <b>${Math.round(fc.soc)}%</b> (резерв ${o.batteryMinSoc}% не рахую)`);
+  if (fc.loadW !== null) {
+    const kind = fc.samples > 1 ? "середнє за 20 хв" : "поки за одним виміром";
+    lines.push(`Навантаження: <b>${formatPower(fc.loadW)}</b> (${kind})`);
+  }
+
+  if (fc.problem === "no_load") lines.push("", "Немає даних про навантаження, тому час роботи порахувати не можу.");
+  else if (fc.problem === "idle_load") lines.push("", "Навантаження майже нульове, тому час роботи порахувати неможливо.");
+  else if (fc.hours) lines.push(`Вистачить на: <b>~${formatDuration(fc.hours)}</b>`);
+  else lines.push("", "🪫 Заряд уже на резерві, запасу немає.");
+
+  if (fc.outage) {
+    const end = clockWithDay(fc.outage.to, o, now);
+    const saved = schedule?.failed ? " (збережений графік)" : "";
+    const plan =
+      fc.grid === "off"
+        ? `за графіком увімкнуть ${end} (через ${until(fc.outage.to, now)})${saved}`
+        : `відключення з ${clockWithDay(fc.outage.from, o, now)} до ${end}${saved}`;
+    if (fc.enough === null) lines.push("", `${plan[0].toUpperCase()}${plan.slice(1)}`);
+    else if (fc.enough) lines.push("", `✅ <b>Вистачить</b>: ${plan}`);
+    else {
+      lines.push("", `❌ <b>Не вистачить</b>: ${plan}`);
+      if (fc.maxLoadW) lines.push(`Щоб дотягнути, зменште споживання до <b>${formatPower(fc.maxLoadW)}</b> або менше.`);
+    }
+  } else if (fc.note && NO_OUTAGE_NOTES[fc.note]) {
+    lines.push("", NO_OUTAGE_NOTES[fc.note]!);
+  }
+  return done();
+}
+
+export function renderAll(
+  s: Snapshot,
+  o: Opts,
+  now = Date.now(),
+  schedule: Schedule | null = null,
+  samples: LoadSample[] = [],
+): string {
   const ups = m.upsLoadW(s, o.upsLoadKey);
   let load = `<b>${formatPower(s.consumptionPower)}</b>`;
   if (ups !== null) load += ` (UPS ${formatPower(ups)})`;
@@ -188,11 +295,12 @@ export function renderAll(s: Snapshot, o: Opts, now = Date.now(), schedule: Sche
     "📊 <b>Зведення</b>",
     "",
     `⚡ Світло: <b>${gridLabel(m.gridStatus(s, o.gridSignalKey))}</b>`,
-    `🔋 Батарея: ${batterySummary(s, o)}`,
+    `🔋 Батарея: ${batterySummary(s, o, false)}`,
     `🏠 Будинок: ${load}`,
     `🔌 З мережі: ${formatPower(m.gridImportW(s))}`,
   ];
   if ((s.generationPower ?? 0) > m.IDLE_POWER_W) lines.push(`☀️ Сонце: ${formatPower(s.generationPower)}`);
+  lines.push(forecastLine(makeForecast(s, o, now, schedule, samples), o, now));
   if (o.outageGroup) {
     lines.push(`🗓 ${nextOutageLine(schedule, o, now)}`);
     const off = m.gridStatus(s, o.gridSignalKey).state === "off";
@@ -202,16 +310,28 @@ export function renderAll(s: Snapshot, o: Opts, now = Date.now(), schedule: Sche
   return lines.join("\n");
 }
 
-export const VIEWS = { battery: renderBattery, grid: renderGrid, load: renderLoad, all: renderAll } as const;
+export const VIEWS = {
+  battery: renderBattery,
+  grid: renderGrid,
+  load: renderLoad,
+  all: renderAll,
+  forecast: renderForecast,
+} as const;
 export type View = keyof typeof VIEWS;
 export const isView = (v: string): v is View => v in VIEWS;
 
-export const renderLive = (s: Snapshot, o: Opts, now = Date.now(), schedule: Schedule | null = null) =>
-  `${renderAll(s, o, now, schedule)}\n\n🔴 Live: оновлюється щохвилини. Зупинити: /stop`;
+export const renderLive = (
+  s: Snapshot,
+  o: Opts,
+  now = Date.now(),
+  schedule: Schedule | null = null,
+  samples: LoadSample[] = [],
+) =>
+  `${renderAll(s, o, now, schedule, samples)}\n\n🔴 Live: оновлюється щохвилини. Зупинити: /stop`;
 
 // ---------------------------------------------------------- outage schedule
 
-export const OFF_SCHEDULE = "⚠️ <b>Відключення не за графіком</b>";
+export const OFF_SCHEDULE = `⚠️ <b>${OFF_SCHEDULE_TITLE}</b>`;
 
 const SOURCE_NAMES: Record<Source, string> = {
   loe: "Львівобленерго (офіційне)",
@@ -323,8 +443,9 @@ export const notifyOffSchedule = (since: number | null, o: Opts, now: number) =>
 
 // ------------------------------------------------------------ notifications
 
-export const notifyGridOff = (s: Snapshot, o: Opts, at: number, now: number, offSchedule = false) =>
-  `🔴 <b>Світло зникло</b> о ${formatClock(at, o.timeZone, now)}\n${offSchedule ? `${OFF_SCHEDULE}\n` : ""}🔋 Батарея: ${batterySummary(s, o)}`;
+export const notifyGridOff = (s: Snapshot, o: Opts, at: number, now: number, offSchedule = false, forecast = "") =>
+  `🔴 <b>Світло зникло</b> о ${formatClock(at, o.timeZone, now)}\n${offSchedule ? `${OFF_SCHEDULE}\n` : ""}` +
+  `🔋 Батарея: ${batterySummary(s, o, !forecast)}${forecast ? `\n${forecast}` : ""}`;
 
 export function notifyGridOn(s: Snapshot, o: Opts, at: number, offSince: number | null, now: number): string {
   let text = `🟢 <b>Світло з'явилося</b> о ${formatClock(at, o.timeZone, now)}`;
@@ -334,6 +455,24 @@ export function notifyGridOn(s: Snapshot, o: Opts, at: number, offSince: number 
 
 export const notifyLowBattery = (s: Snapshot, o: Opts, threshold: number) =>
   `🪫 <b>Батарея нижче ${threshold}%</b>\n🔋 ${batterySummary(s, o)}`;
+
+export function notifyHighLoad(watts: number, s: Snapshot, o: Opts, threshold: number): string {
+  const lines = [`⚠️ <b>Велике навантаження без світла: ${formatPower(watts)}</b>`];
+  if (s.batterySoc !== null) {
+    const lasts = runtime(s.batterySoc, watts, o);
+    lines.push(
+      lasts.startsWith("~")
+        ? `За такого споживання батареї вистачить на ${lasts} (до ${o.batteryMinSoc}%).`
+        : "Заряд уже на резерві.",
+    );
+  }
+  lines.push("Перевірте бойлер, чайник, обігрівач.");
+  lines.push(`Поріг: ${formatPower(threshold)}, змінити: <code>/load 2500</code>`);
+  return lines.join("\n");
+}
+
+export const notifyForecastShort = (fc: Forecast, o: Opts, now: number) =>
+  `❗ <b>Заряду перестало вистачати до світла</b>\n${forecastLine(fc, o, now)}`;
 
 export const notifyStale = (lastUpdate: number, o: Opts, now: number) =>
   `⚠️ <b>Немає даних від інвертора</b> вже ${minutesSince(lastUpdate, now)} хв ` +

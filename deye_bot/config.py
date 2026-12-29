@@ -51,6 +51,11 @@ class Settings:
     # Lvivoblenergo outage group, e.g. "3.1". None = the schedule is turned off.
     outage_group: str | None = None
     outage_notify_before_min: int = 30
+    # Charge at which the inverter shuts down, and the share of energy that reaches the load.
+    battery_min_soc: float = 20.0
+    battery_efficiency: float = 0.9
+    # Warn when the load is above this during an outage (/load overrides it).
+    high_load_w: int = 2000
     log_level: str = "INFO"
     data_dir: Path = PROJECT_ROOT / "data"
     log_dir: Path = PROJECT_ROOT / "logs"
@@ -88,6 +93,19 @@ def _parse_int(name: str, default: int, *, low: int, high: int) -> int:
         raise ConfigError(f"{name} must be an integer, got {raw!r}") from exc
     if not low <= value <= high:
         raise ConfigError(f"{name} must be between {low} and {high}, got {value}")
+    return value
+
+
+def _parse_share(name: str, default: float, *, low: float, high: float) -> float:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw.replace(",", "."))
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be a number, got {raw!r}") from exc
+    if not low <= value <= high:
+        raise ConfigError(f"{name} must be between {low:g} and {high:g}, got {raw!r}")
     return value
 
 
@@ -167,5 +185,8 @@ def load_settings(env_file: Path | None = None) -> Settings:
         ups_load_key=os.getenv("UPS_LOAD_KEY", "").strip() or None,
         outage_group=_parse_outage_group(),
         outage_notify_before_min=_parse_int("OUTAGE_NOTIFY_BEFORE_MIN", 30, low=5, high=180),
+        battery_min_soc=_parse_share("BATTERY_MIN_SOC", 20.0, low=0, high=90),
+        battery_efficiency=_parse_share("BATTERY_EFFICIENCY", 0.9, low=0.5, high=1),
+        high_load_w=_parse_int("HIGH_LOAD_W", 2000, low=100, high=20000),
         log_level=os.getenv("LOG_LEVEL", "").strip().upper() or "INFO",
     )

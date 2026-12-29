@@ -22,6 +22,7 @@ VIEW_BUTTONS: dict[str, str] = {
     "grid": "⚡ Мережа",
     "load": "🏠 Навантаження",
     "all": "📊 Все",
+    "forecast": "⏳ Чи вистачить?",
 }
 
 

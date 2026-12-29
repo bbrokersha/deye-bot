@@ -25,7 +25,7 @@ def test_render_battery_discharging() -> None:
     text = f.render_battery(make_snapshot(discharge_power=512.0, charge_power=0.0), OPTS, NOW)
     assert "<b>50%</b>" in text
     assert "розряджається, <b>512 Вт</b>" in text
-    assert "~5 год" in text
+    assert "~2 год 42 хв" in text  # 30% above the reserve of 5,12 kWh, 90% of it, at 512 W
     assert "13:57 (3 хв тому)" in text  # 11:57 UTC, Kyiv is UTC+2 in December
     assert "застаріли" not in text
 
@@ -53,7 +53,7 @@ def test_render_load_and_all() -> None:
 
     summary = f.render_all(snap, OPTS, NOW)
     assert "🔻 розряд 410 Вт" in summary and "(UPS 300 Вт)" in summary
-    assert set(f.VIEWS) == {"battery", "grid", "load", "all"}
+    assert set(f.VIEWS) == {"battery", "grid", "load", "all", "forecast"}
 
 
 def test_notifications() -> None:

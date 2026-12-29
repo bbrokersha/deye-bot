@@ -12,6 +12,12 @@ notifications after the always-on task is restarted:
   "off_schedule": false,                   // "off schedule" was reported for this outage
   "schedule": {...},                       // last outage schedule, see outage_schedule.Schedule
   "outage_notified": {...},                // what was announced about it, null = nothing yet
+  "load_samples": [["2026-12-07T10:00:00+00:00", 450.0]],  // last 20 minutes of load
+  "high_load_w": 2500,                     // set with /load, null = from .env
+  "high_load_armed": true,                 // load dropped since the last high-load alert
+  "high_load_at": null,                    // time of the last high-load alert
+  "forecast_ok": false,                    // "will last" was true during this outage
+  "forecast_warned": false,                // "will not last" was already sent
   "live": {"123456789": {"message_id": 42, "started_at": "2026-12-07T10:00:00+00:00"}}
 }
 """
@@ -27,6 +33,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+from deye_bot.forecast import LoadSample
 from deye_bot.outage_schedule import Schedule, Slot
 
 log = logging.getLogger(__name__)
@@ -76,10 +83,18 @@ class State:
     schedule: Schedule | None = None
     outage_notified: OutageNotified | None = None
     live: dict[int, LiveSession] = field(default_factory=dict)
+    load_samples: list[LoadSample] = field(default_factory=list)
+    high_load_w: int | None = None
+    high_load_armed: bool = True
+    high_load_at: datetime | None = None
+    forecast_ok: bool = False
+    forecast_warned: bool = False
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
         data["grid_off_since"] = _dt_out(self.grid_off_since)
+        data["load_samples"] = [[_dt_out(s.at), s.watts] for s in self.load_samples]
+        data["high_load_at"] = _dt_out(self.high_load_at)
         data["schedule"] = self.schedule.to_json() if self.schedule else None
         data["outage_notified"] = self.outage_notified.to_json() if self.outage_notified else None
         data["live"] = {
@@ -95,6 +110,12 @@ class State:
             started = _dt_in(item.get("started_at"))
             if started is not None and item.get("message_id") is not None:
                 live[int(chat_id)] = LiveSession(int(item["message_id"]), started)
+        samples = []
+        for item in data.get("load_samples") or []:
+            at = _dt_in(item[0])
+            if at is not None:
+                samples.append(LoadSample(at, float(item[1])))
+        high_load = data.get("high_load_w")
         threshold = data.get("low_battery_threshold")
         grid_on = data.get("grid_on")
         return cls(
@@ -107,6 +128,12 @@ class State:
             schedule=_optional(Schedule, data.get("schedule")),
             outage_notified=_optional(OutageNotified, data.get("outage_notified")),
             live=live,
+            load_samples=samples,
+            high_load_w=int(high_load) if high_load is not None else None,
+            high_load_armed=bool(data.get("high_load_armed", True)),
+            high_load_at=_dt_in(data.get("high_load_at")),
+            forecast_ok=bool(data.get("forecast_ok", False)),
+            forecast_warned=bool(data.get("forecast_warned", False)),
         )
 
 

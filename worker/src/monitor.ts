@@ -2,6 +2,7 @@
 
 import type { Config } from "./config";
 import { DeyeError, type DeyeClient, type Snapshot } from "./deye";
+import { addSample, checkHighLoad, currentLoad, dataTime, isStale, makeForecast } from "./forecast";
 import * as f from "./format";
 import * as m from "./metrics";
 import { addDays, dateKey, powerExpected, refreshSchedule, timeline, toEpoch, type ScheduleClient, type Slot } from "./outage";
@@ -41,6 +42,7 @@ export function evaluate(app: Pick<App, "cfg" | "state">, fresh: Snapshot | null
     return out;
   }
   state.failingSince = null;
+  state.loadSamples = addSample(state.loadSamples, dataTime(fresh), currentLoad(fresh, cfg.upsLoadKey));
 
   // Data stopped coming from the inverter (e.g. the router lost power).
   if (fresh.updatedAt !== null) {
@@ -76,7 +78,8 @@ export function evaluate(app: Pick<App, "cfg" | "state">, fresh: Snapshot | null
         state.gridOffSince = null;
       } else {
         state.gridOffSince = at;
-        out.push(f.notifyGridOff(fresh, cfg, at, now, report));
+        const line = f.forecastLine(makeForecast(fresh, cfg, now, state.schedule, state.loadSamples), cfg, now);
+        out.push(f.notifyGridOff(fresh, cfg, at, now, report, line));
       }
     }
     // Already off: e.g. the planned outage has ended but the power is not back.
@@ -92,6 +95,30 @@ export function evaluate(app: Pick<App, "cfg" | "state">, fresh: Snapshot | null
       out.push(f.notifyLowBattery(fresh, cfg, threshold));
     } else if (soc >= threshold + LOW_BATTERY_HYSTERESIS && state.lowNotified) {
       state.lowNotified = false;
+    }
+  }
+
+  // High load while running on the battery.
+  if (grid.state === "on") state.highLoadArmed = true;
+  const watts = currentLoad(fresh, cfg.upsLoadKey);
+  if (grid.state === "off" && watts !== null && !isStale(fresh, now)) {
+    const limit = state.highLoadW ?? cfg.highLoadW;
+    const check = checkHighLoad(watts, limit, state.highLoadArmed, state.highLoadAt, now);
+    state.highLoadArmed = check.armed;
+    if (check.alert) {
+      state.highLoadAt = now;
+      out.push(f.notifyHighLoad(watts, fresh, cfg, limit));
+    }
+  }
+
+  // Once per outage: the battery no longer lasts until the power is back.
+  if (grid.state === "on") state.forecastOk = state.forecastWarned = false;
+  if (grid.state === "off") {
+    const fc = makeForecast(fresh, cfg, now, state.schedule, state.loadSamples);
+    if (fc.enough) state.forecastOk = true;
+    else if (fc.enough === false && state.forecastOk && !state.forecastWarned) {
+      state.forecastWarned = true;
+      out.push(f.notifyForecastShort(fc, cfg, now));
     }
   }
   return out;
@@ -176,7 +203,7 @@ export async function runSchedule(app: App): Promise<void> {
 
 async function liveText(app: App): Promise<string> {
   try {
-    return f.renderLive(await app.deye.getSnapshot(), app.cfg, app.now(), app.state.schedule);
+    return f.renderLive(await app.deye.getSnapshot(), app.cfg, app.now(), app.state.schedule, app.state.loadSamples);
   } catch (err) {
     return f.renderError(err);
   }
@@ -194,7 +221,8 @@ export async function stopLive(app: App, chatId: number, note = "⏹ Live зуп
   delete app.state.live[chatId];
   try {
     const snapshot = await app.deye.getSnapshot();
-    await app.tg.edit(chatId, session.messageId, `${f.renderAll(snapshot, app.cfg, app.now(), app.state.schedule)}\n\n${note}`);
+    const summary = f.renderAll(snapshot, app.cfg, app.now(), app.state.schedule, app.state.loadSamples);
+    await app.tg.edit(chatId, session.messageId, `${summary}\n\n${note}`);
   } catch (err) {
     console.warn("Could not finalize live message:", (err as Error).message);
   }

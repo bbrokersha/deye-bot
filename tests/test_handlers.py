@@ -97,7 +97,7 @@ async def test_start_shows_menu(env) -> None:
     await dp.feed_update(bot, msg_update(ALLOWED, "/start"))
     [sent] = session.of(SendMessage)
     buttons = [b.text for row in sent.reply_markup.inline_keyboard for b in row]
-    assert buttons == ["🔋 Батарея", "⚡ Мережа", "🏠 Навантаження", "📊 Все"]
+    assert buttons == ["🔋 Батарея", "⚡ Мережа", "🏠 Навантаження", "📊 Все", "⏳ Чи вистачить?"]
 
 
 async def test_stranger_is_ignored(env) -> None:
@@ -160,9 +160,20 @@ async def test_schedule_button_and_screen(env, tmp_path: Path) -> None:
 
     await dp.feed_update(bot, msg_update(ALLOWED, "/start"))
     last_row = session.of(SendMessage)[0].reply_markup.inline_keyboard[-1]
-    assert [b.text for b in last_row] == ["🗓 Графік"]
-    await dp.feed_update(bot, cb_update(ALLOWED, last_row[0].callback_data))
+    assert [b.text for b in last_row] == ["⏳ Чи вистачить?", "🗓 Графік"]
+    await dp.feed_update(bot, cb_update(ALLOWED, last_row[-1].callback_data))
     assert "черга 3.1" in session.of(EditMessageText)[0].text
     await dp.feed_update(bot, msg_update(ALLOWED, "/schedule"))
     assert "черга 3.1" in session.of(SendMessage)[-1].text
     assert client.calls == 1
+
+
+async def test_load_command_shows_view_or_sets_threshold(env) -> None:
+    dp, bot, session, storage = env
+    await dp.feed_update(bot, msg_update(ALLOWED, "/load"))
+    await dp.feed_update(bot, msg_update(ALLOWED, "/load 2500"))
+    await dp.feed_update(bot, msg_update(ALLOWED, "/load abc"))
+    view, saved, wrong = [m.text for m in session.of(SendMessage)]
+    assert "Споживання будинку" in view and "2,00 кВт" in view
+    assert "2,50 кВт" in saved and "від 100 до 20000" in wrong
+    assert Storage(storage.path).state.high_load_w == 2500

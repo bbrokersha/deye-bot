@@ -22,6 +22,12 @@ database_name = "deye-bot"
 DEYE_BASE_URL = "https://eu1-developer.deyecloud.com/v1.0"
 BATTERY_CAPACITY_KWH = "5.12"
 LOW_BATTERY_THRESHOLD = "30"
+# Charge at which the inverter shuts down ("Shutdown %" in its Battery Setting), %
+BATTERY_MIN_SOC = "20"
+# Share of the battery energy that reaches the load, 0.5 to 1
+BATTERY_EFFICIENCY = "0.9"
+# Warn when the load is above this during an outage, W (/load 2500 overrides it)
+HIGH_LOAD_W = "2000"
 TZ_NAME = "Europe/Kyiv"
 MONITOR_EVERY_MINUTES = "3"
 LIVE_MAX_MINUTES = "120"

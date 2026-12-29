@@ -42,6 +42,11 @@ _Screenshots coming soon._
   - Grid: is there power from the grid, how much is imported.
   - Load: house consumption including the UPS/backup output.
   - Every message shows when the cloud last received data, and warns if it is stale.
+- **Will it last?** (⏳, `/forecast`, also one line in the summary): how long the
+  battery lasts at the average load of the last 20 minutes and whether that covers
+  the current planned outage (or the next one while the power is on). If it does
+  not, the bot says which load would. During an outage that is not in the schedule
+  it shows only the runtime, without inventing a return time.
 - **Planned outages** (🗓 Schedule, `/schedule`; Lviv region only): outages of your
   group for today and tomorrow, time left until the next switch, the source and its
   update time. The next outage is also shown in the summary.
@@ -53,7 +58,10 @@ _Screenshots coming soon._
   - no data from the inverter for 15+ minutes (e.g. the router lost power too);
   - 30 minutes before a planned outage and before the power is due back;
   - the schedule of your group changed, or tomorrow's schedule was published;
-  - "off schedule": the grid is down although the schedule says it should be up.
+  - "off schedule": the grid is down although the schedule says it should be up;
+  - high load during an outage, above 2000 W by default, changed with `/load 2500`
+    (repeated after 20 minutes at the earliest, and only if the load dropped in between);
+  - during an outage the forecast changed from "will last" to "will not last" (once).
 
   Each event is sent once. The last state is stored in a JSON file, so a restart
   does not repeat or miss alerts.
@@ -65,7 +73,7 @@ _Screenshots coming soon._
 ## How it works
 
 ```
-Telegram  <──long polling──>  aiogram Dispatcher ── handlers.py (menu, /live, /threshold)
+Telegram  <──long polling──>  aiogram Dispatcher ── handlers.py (menu, /live, /threshold, /load)
                                      │
                        monitor.py (notifications, /live updater)
                                      │
@@ -115,6 +123,7 @@ deye_bot/
   deye_client.py   Deye Cloud client: auth, token refresh, retries, cache
   outage_schedule.py  planned outages: sources, parsers, fallback, time math
   metrics.py       battery flow, runtime estimate, grid and UPS detection
+  forecast.py      "will it last until the power is back" and the high-load rule
   formatters.py    message texts
   keyboards.py     inline keyboards
   handlers.py      commands, buttons, chat whitelist
@@ -130,6 +139,7 @@ worker/            the same bot for Cloudflare Workers (TypeScript)
   src/index.ts     fetch (Telegram webhook) and scheduled (cron) handlers
   src/deye.ts      Deye Cloud client, token and station cached in D1
   src/outage.ts    planned outages: sources, parsers, fallback
+  src/forecast.ts  battery forecast and the high-load rule
   src/monitor.ts   notifications and /live
   src/handlers.ts  commands, buttons, chat whitelist
   src/state.ts     state in a D1 key-value table
@@ -181,6 +191,9 @@ The easiest way is the interactive wizard: it asks for each value in the termina
 | `ALLOWED_CHAT_IDS` | yes | | comma-separated chat ids allowed to use the bot |
 | `BATTERY_CAPACITY_KWH` | no | `5.12` | usable battery capacity |
 | `LOW_BATTERY_THRESHOLD` | no | `30` | low battery alert, % (`/threshold` overrides it) |
+| `BATTERY_MIN_SOC` | no | `20` | charge at which the inverter shuts down (its "Shutdown %"), % |
+| `BATTERY_EFFICIENCY` | no | `0.9` | share of the battery energy that reaches the load |
+| `HIGH_LOAD_W` | no | `2000` | high load warning during an outage, W (`/load 2500` overrides it) |
 | `OUTAGE_GROUP` | no | off | your Lvivoblenergo outage group, `1.1` to `6.2` |
 | `OUTAGE_NOTIFY_BEFORE_MIN` | no | `30` | reminder before a planned switch, minutes |
 | `TZ_NAME` | no | `Europe/Kyiv` | time zone for displayed times |
@@ -363,8 +376,10 @@ npm run typecheck
 - If the inverter reports no grid frequency or voltage, the grid is detected only
   by import power. Zero import is then shown as "unknown" and does not trigger
   outage alerts.
-- Runtime estimates assume the whole stored energy is usable at the current
-  discharge power; the real figure depends on the inverter's shutdown SOC.
+- Runtime estimates count only the energy above `BATTERY_MIN_SOC`, times
+  `BATTERY_EFFICIENCY`, so set the former to the inverter's shutdown SOC. They are
+  estimates: the load changes, and the cloud data is a few minutes old, so a short
+  peak such as a kettle may be missed.
 
 ## Acknowledgements
 

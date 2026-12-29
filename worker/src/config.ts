@@ -15,6 +15,9 @@ export interface Env {
   DEYE_BASE_URL?: string;
   BATTERY_CAPACITY_KWH?: string;
   LOW_BATTERY_THRESHOLD?: string;
+  BATTERY_MIN_SOC?: string;
+  BATTERY_EFFICIENCY?: string;
+  HIGH_LOAD_W?: string;
   TZ_NAME?: string;
   MONITOR_EVERY_MINUTES?: string;
   LIVE_MAX_MINUTES?: string;
@@ -43,6 +46,9 @@ export interface Config {
   deye: DeyeCredentials;
   batteryCapacityKwh: number;
   lowBatteryThreshold: number;
+  batteryMinSoc: number; // charge at which the inverter shuts down, %
+  batteryEfficiency: number; // share of the battery energy that reaches the load
+  highLoadW: number; // warn above this load during an outage
   timeZone: string;
   monitorEveryMinutes: number;
   liveMaxMinutes: number;
@@ -67,6 +73,13 @@ function int(raw: string | undefined, name: string, fallback: number, low: numbe
   if (!Number.isInteger(value) || value < low || value > high) {
     throw new ConfigError(`${name} must be an integer between ${low} and ${high}, got ${raw}`);
   }
+  return value;
+}
+
+function share(raw: string | undefined, name: string, fallback: number, low: number, high: number): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const value = Number(raw.replace(",", "."));
+  if (!(value >= low && value <= high)) throw new ConfigError(`${name} must be between ${low} and ${high}, got ${raw}`);
   return value;
 }
 
@@ -115,6 +128,9 @@ export function loadConfig(env: Env): Config {
     },
     batteryCapacityKwh: capacity,
     lowBatteryThreshold: int(env.LOW_BATTERY_THRESHOLD, "LOW_BATTERY_THRESHOLD", 30, 1, 99),
+    batteryMinSoc: share(env.BATTERY_MIN_SOC, "BATTERY_MIN_SOC", 20, 0, 90),
+    batteryEfficiency: share(env.BATTERY_EFFICIENCY, "BATTERY_EFFICIENCY", 0.9, 0.5, 1),
+    highLoadW: int(env.HIGH_LOAD_W, "HIGH_LOAD_W", 2000, 100, 20000),
     timeZone,
     monitorEveryMinutes: int(env.MONITOR_EVERY_MINUTES, "MONITOR_EVERY_MINUTES", 3, 1, 30),
     liveMaxMinutes: int(env.LIVE_MAX_MINUTES, "LIVE_MAX_MINUTES", 120, 5, 1440),

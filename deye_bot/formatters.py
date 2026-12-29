@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -17,7 +18,10 @@ from deye_bot.deye_client import (
     DeyeUnavailableError,
     Snapshot,
 )
+from deye_bot.forecast import Forecast, LoadSample, current_load, make_forecast
 from deye_bot.outage_schedule import LOE, MIRROR, Outage, Schedule, Slot, local_date, power_expected, upcoming
+
+OFF_SCHEDULE_TITLE = "Відключення не за графіком"
 
 # Cloud data older than this is flagged as stale in every message.
 STALE_AFTER_MIN = 15
@@ -30,13 +34,16 @@ HELP_TEXT = (
     "/battery — батарея\n"
     "/grid — мережа\n"
     "/load — навантаження\n"
+    "/load 2500 — поріг попередження про велике навантаження, Вт\n"
+    "/forecast — чи вистачить батареї до світла\n"
     "/all — зведення\n"
     "/schedule — графік планових відключень\n"
     "/live — повідомлення, що оновлюється щохвилини\n"
     "/stop — вимкнути /live\n"
     "/threshold 25 — поріг сповіщення про низький заряд\n\n"
     "Сповіщення приходять самі: коли зникає чи з'являється світло, "
-    "коли батарея сідає нижче порога і коли від інвертора довго немає даних."
+    "коли батарея сідає нижче порога і коли від інвертора довго немає даних. "
+    "Під час відключення також: про велике навантаження і якщо заряду перестало вистачати."
 )
 
 
@@ -47,6 +54,9 @@ class DisplayOptions:
     grid_signal_key: str | None = None
     ups_load_key: str | None = None
     outage_group: str | None = None
+    min_soc: float = 20.0
+    efficiency: float = 0.9
+    high_load_w: int = 2000
 
     @classmethod
     def from_settings(cls, settings: Settings) -> DisplayOptions:
@@ -56,6 +66,9 @@ class DisplayOptions:
             grid_signal_key=settings.grid_signal_key,
             ups_load_key=settings.ups_load_key,
             outage_group=settings.outage_group,
+            min_soc=settings.battery_min_soc,
+            efficiency=settings.battery_efficiency,
+            high_load_w=settings.high_load_w,
         )
 
 
@@ -144,7 +157,13 @@ def grid_label(status: metrics.GridStatus) -> str:
     return {"on": "✅ є", "off": "❌ немає", "unknown": "❔ невідомо"}[status.state]
 
 
-def battery_summary(snapshot: Snapshot, opts: DisplayOptions) -> str:
+def _runtime(soc: float, power_w: float, opts: DisplayOptions) -> str:
+    """"~4 год" at this power, counting only the energy above the shutdown level."""
+    energy = metrics.usable_energy_kwh(soc, opts.capacity_kwh, opts.min_soc, opts.efficiency)
+    return f"~{format_duration(energy * 1000 / power_w)}" if energy > 0 else "заряд на резерві"
+
+
+def battery_summary(snapshot: Snapshot, opts: DisplayOptions, with_time: bool = True) -> str:
     """One line: "76%, 🔻 розряд 410 Вт, ~9 год 30 хв"."""
     soc = snapshot.battery_soc
     parts = [f"<b>{soc:.0f}%</b>" if soc is not None else "н/д"]
@@ -153,10 +172,8 @@ def battery_summary(snapshot: Snapshot, opts: DisplayOptions) -> str:
         parts.append(f"🔌 заряд {format_power(flow.power_w)}")
     elif flow.state == "discharging":
         parts.append(f"🔻 розряд {format_power(flow.power_w)}")
-        if soc is not None:
-            hours = metrics.hours_until_empty(soc, opts.capacity_kwh, flow.power_w)
-            if hours is not None:
-                parts.append(f"~{format_duration(hours)}")
+        if soc is not None and with_time:
+            parts.append(_runtime(soc, flow.power_w, opts))
     elif flow.state == "idle":
         parts.append("⏸ без змін")
     return ", ".join(parts)
@@ -186,9 +203,10 @@ def render_battery(snapshot: Snapshot, opts: DisplayOptions, now: datetime | Non
     elif flow.state == "discharging":
         lines.append(f"Стан: 🔻 розряджається, <b>{format_power(flow.power_w)}</b>")
         if soc is not None:
-            hours = metrics.hours_until_empty(soc, opts.capacity_kwh, flow.power_w)
-            if hours is not None:
-                lines.append(f"Вистачить на: <b>~{format_duration(hours)}</b> за поточного споживання")
+            lines.append(
+                f"Вистачить на: <b>{_runtime(soc, flow.power_w, opts)}</b> "
+                f"за поточного споживання (до {opts.min_soc:.0f}%)"
+            )
     elif flow.state == "idle":
         lines.append("Стан: ⏸ не заряджається і не розряджається")
     else:
@@ -223,7 +241,9 @@ def render_grid(snapshot: Snapshot, opts: DisplayOptions, now: datetime | None =
     return "\n".join(lines)
 
 
-def render_load(snapshot: Snapshot, opts: DisplayOptions, now: datetime | None = None) -> str:
+def render_load(
+    snapshot: Snapshot, opts: DisplayOptions, now: datetime | None = None, high_load_w: int | None = None
+) -> str:
     lines = [
         "🏠 <b>Навантаження</b>",
         "",
@@ -243,13 +263,130 @@ def render_load(snapshot: Snapshot, opts: DisplayOptions, now: datetime | None =
         sources.append(f"• сонце: {format_power(snapshot.generation_power)}")
     if sources:
         lines += ["", "Звідки енергія:", *sources]
+    threshold = format_power(high_load_w or opts.high_load_w)
+    lines += ["", f"Попередження без світла: понад {threshold} (змінити: <code>/load 2500</code>)"]
 
     lines += ["", format_freshness(snapshot.updated_at, opts.tz, now)]
     return "\n".join(lines)
 
 
+def forecast_for(
+    snapshot: Snapshot,
+    opts: DisplayOptions,
+    now: datetime,
+    schedule: Schedule | None,
+    samples: Sequence[LoadSample],
+) -> Forecast:
+    return make_forecast(
+        snapshot,
+        samples,
+        now=now,
+        tz=opts.tz,
+        schedule=schedule,
+        outage_group=opts.outage_group,
+        capacity_kwh=opts.capacity_kwh,
+        min_soc=opts.min_soc,
+        efficiency=opts.efficiency,
+        grid_signal_key=opts.grid_signal_key,
+        ups_load_key=opts.ups_load_key,
+    )
+
+
+def forecast_line(fc: Forecast, opts: DisplayOptions, now: datetime) -> str:
+    """The short answer for the summary and the "power is off" message."""
+    if fc.problem == "stale":
+        return "⏳ Прогноз: дані застаріли, не рахую"
+    if fc.problem in ("no_soc", "no_load"):
+        return "⏳ Прогноз: бракує даних"
+    if fc.problem == "idle_load":
+        return "⏳ Прогноз: навантаження майже нульове, час не рахую"
+
+    lasts = f"батареї на ~{format_duration(fc.hours)}" if fc.hours else f"заряд уже на резерві ({opts.min_soc:.0f}%)"
+    if fc.outage is None:
+        return f"⏳ {lasts[0].upper()}{lasts[1:]}"
+    mark = "✅ так" if fc.enough else "❌ ні"
+    if fc.grid == "off":
+        end = _clock_with_day(fc.outage.end, opts, now)
+        text = f"⏳ Чи вистачить до світла: <b>{mark}</b>, {lasts}, за графіком увімкнуть {end}"
+    else:
+        start = fc.outage.start
+        when = f"о {format_clock(start, opts.tz, now)}" if start > now else "за графіком"
+        text = f"⏳ На відключення {when}: <b>{mark}</b>, {lasts}"
+    if fc.max_load_w:
+        text += f" (щоб дотягнути: до {format_power(fc.max_load_w)})"
+    return text
+
+
+_NO_OUTAGE_NOTES = {
+    "no_schedule": "Часу відключення чи увімкнення не знаю: немає даних графіка.",
+    "none_planned": "Планових відключень попереду не заплановано.",
+    "off_schedule": f"{OFF_SCHEDULE_TITLE}: коли ввімкнуть, невідомо.",
+    "overdue": "За графіком світло вже мало з'явитися: коли ввімкнуть, невідомо.",
+    "grid_unknown": "Чи є зараз світло, визначити не вдалося.",
+}
+
+
+def render_forecast(
+    snapshot: Snapshot,
+    opts: DisplayOptions,
+    now: datetime | None = None,
+    schedule: Schedule | None = None,
+    samples: Sequence[LoadSample] = (),
+) -> str:
+    now = now or datetime.now(timezone.utc)
+    fc = forecast_for(snapshot, opts, now, schedule, samples)
+    status = metrics.grid_status(snapshot, opts.grid_signal_key)
+    lines = ["⏳ <b>Чи вистачить батареї?</b>", "", f"Світло: <b>{grid_label(status)}</b>"]
+    footer = ["", format_freshness(snapshot.updated_at, opts.tz, now)]
+
+    if fc.problem == "stale":
+        lines += ["", "Дані застарілі, тому прогноз не роблю: заряд і споживання вже могли змінитися."]
+        return "\n".join(lines + footer)
+    if fc.problem == "no_soc":
+        lines += ["", "Інвертор не передав заряд батареї, порахувати не можу."]
+        return "\n".join(lines + footer)
+
+    lines.append(f"Заряд: <b>{fc.soc:.0f}%</b> (резерв {opts.min_soc:.0f}% не рахую)")
+    if fc.load_w is not None:
+        kind = "середнє за 20 хв" if fc.samples > 1 else "поки за одним виміром"
+        lines.append(f"Навантаження: <b>{format_power(fc.load_w)}</b> ({kind})")
+
+    if fc.problem == "no_load":
+        lines += ["", "Немає даних про навантаження, тому час роботи порахувати не можу."]
+    elif fc.problem == "idle_load":
+        lines += ["", "Навантаження майже нульове, тому час роботи порахувати неможливо."]
+    elif fc.hours:
+        lines.append(f"Вистачить на: <b>~{format_duration(fc.hours)}</b>")
+    else:
+        lines += ["", "🪫 Заряд уже на резерві, запасу немає."]
+
+    if fc.outage is not None:
+        end = _clock_with_day(fc.outage.end, opts, now)
+        saved = " (збережений графік)" if schedule and schedule.failed else ""
+        if fc.grid == "off":
+            plan = f"за графіком увімкнуть {end} (через {_until(fc.outage.end, now)}){saved}"
+        else:
+            start = _clock_with_day(fc.outage.start, opts, now)
+            plan = f"відключення з {start} до {end}{saved}"
+        if fc.enough is None:
+            lines += ["", f"{plan[0].upper()}{plan[1:]}"]
+        elif fc.enough:
+            lines += ["", f"✅ <b>Вистачить</b>: {plan}"]
+        else:
+            lines += ["", f"❌ <b>Не вистачить</b>: {plan}"]
+            if fc.max_load_w:
+                lines.append(f"Щоб дотягнути, зменште споживання до <b>{format_power(fc.max_load_w)}</b> або менше.")
+    elif fc.note in _NO_OUTAGE_NOTES:
+        lines += ["", _NO_OUTAGE_NOTES[fc.note]]
+    return "\n".join(lines + footer)
+
+
 def render_all(
-    snapshot: Snapshot, opts: DisplayOptions, now: datetime | None = None, schedule: Schedule | None = None
+    snapshot: Snapshot,
+    opts: DisplayOptions,
+    now: datetime | None = None,
+    schedule: Schedule | None = None,
+    samples: Sequence[LoadSample] = (),
 ) -> str:
     status = metrics.grid_status(snapshot, opts.grid_signal_key)
     ups = metrics.ups_load_watts(snapshot, opts.ups_load_key)
@@ -261,12 +398,14 @@ def render_all(
         "📊 <b>Зведення</b>",
         "",
         f"⚡ Світло: <b>{grid_label(status)}</b>",
-        f"🔋 Батарея: {battery_summary(snapshot, opts)}",
+        f"🔋 Батарея: {battery_summary(snapshot, opts, with_time=False)}",
         f"🏠 Будинок: {load}",
         f"🔌 З мережі: {format_power(metrics.grid_import_watts(snapshot))}",
     ]
     if (snapshot.generation_power or 0) > metrics.IDLE_POWER_W:
         lines.append(f"☀️ Сонце: {format_power(snapshot.generation_power)}")
+    at_time = now or datetime.now(timezone.utc)
+    lines.append(forecast_line(forecast_for(snapshot, opts, at_time, schedule, samples), opts, at_time))
     if opts.outage_group:
         moment = now or datetime.now(timezone.utc)
         lines.append(f"🗓 {next_outage_line(schedule, opts, moment)}")
@@ -281,20 +420,25 @@ VIEWS = {
     "grid": render_grid,
     "load": render_load,
     "all": render_all,
+    "forecast": render_forecast,
 }
 
 
 def render_live(
-    snapshot: Snapshot, opts: DisplayOptions, now: datetime | None = None, schedule: Schedule | None = None
+    snapshot: Snapshot,
+    opts: DisplayOptions,
+    now: datetime | None = None,
+    schedule: Schedule | None = None,
+    samples: Sequence[LoadSample] = (),
 ) -> str:
-    return render_all(snapshot, opts, now, schedule) + "\n\n🔴 Live: оновлюється щохвилини. Зупинити: /stop"
+    return render_all(snapshot, opts, now, schedule, samples) + "\n\n🔴 Live: оновлюється щохвилини. Зупинити: /stop"
 
 
 # --------------------------------------------------------------------------- #
 # Outage schedule
 # --------------------------------------------------------------------------- #
 
-OFF_SCHEDULE = "⚠️ <b>Відключення не за графіком</b>"
+OFF_SCHEDULE = f"⚠️ <b>{OFF_SCHEDULE_TITLE}</b>"
 
 SOURCE_NAMES = {
     LOE: "Львівобленерго (офіційне)",
@@ -443,11 +587,14 @@ def notify_off_schedule(since: datetime | None, opts: DisplayOptions, now: datet
 # --------------------------------------------------------------------------- #
 
 
-def notify_grid_off(snapshot: Snapshot, opts: DisplayOptions, at: datetime, off_schedule: bool = False) -> str:
+def notify_grid_off(
+    snapshot: Snapshot, opts: DisplayOptions, at: datetime, off_schedule: bool = False, forecast: str = ""
+) -> str:
     return (
         f"🔴 <b>Світло зникло</b> о {format_clock(at, opts.tz)}\n"
         + (f"{OFF_SCHEDULE}\n" if off_schedule else "") +
-        f"🔋 Батарея: {battery_summary(snapshot, opts)}"
+        f"🔋 Батарея: {battery_summary(snapshot, opts, with_time=not forecast)}"
+        + (f"\n{forecast}" if forecast else "")
     )
 
 
@@ -466,6 +613,24 @@ def notify_low_battery(snapshot: Snapshot, opts: DisplayOptions, threshold: int)
         f"🪫 <b>Батарея нижче {threshold}%</b>\n"
         f"🔋 {battery_summary(snapshot, opts)}"
     )
+
+
+def notify_high_load(watts: float, snapshot: Snapshot, opts: DisplayOptions, threshold: int) -> str:
+    lines = [f"⚠️ <b>Велике навантаження без світла: {format_power(watts)}</b>"]
+    soc = snapshot.battery_soc
+    if soc is not None:
+        lasts = _runtime(soc, watts, opts)
+        if lasts.startswith("~"):
+            lines.append(f"За такого споживання батареї вистачить на {lasts} (до {opts.min_soc:.0f}%).")
+        else:
+            lines.append("Заряд уже на резерві.")
+    lines.append("Перевірте бойлер, чайник, обігрівач.")
+    lines.append(f"Поріг: {format_power(threshold)}, змінити: <code>/load 2500</code>")
+    return "\n".join(lines)
+
+
+def notify_forecast_short(fc: Forecast, opts: DisplayOptions, now: datetime) -> str:
+    return f"❗ <b>Заряду перестало вистачати до світла</b>\n{forecast_line(fc, opts, now)}"
 
 
 def notify_stale(last_update: datetime, opts: DisplayOptions, now: datetime | None = None) -> str:

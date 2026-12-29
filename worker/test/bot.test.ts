@@ -133,7 +133,7 @@ describe("handlers", () => {
     const { app, telegram } = makeApp();
     await handleUpdate(app, message(CHAT, "/start"));
     const menu = telegram.of("sendMessage")[0].reply_markup.inline_keyboard.flat().map((b: any) => b.text);
-    expect(menu).toEqual(["🔋 Батарея", "⚡ Мережа", "🏠 Навантаження", "📊 Все"]);
+    expect(menu).toEqual(["🔋 Батарея", "⚡ Мережа", "🏠 Навантаження", "📊 Все", "⏳ Чи вистачить?"]);
 
     await handleUpdate(app, message(CHAT, "/grid@deye_bot"));
     expect(telegram.of("sendMessage")[1].text).toContain("Мережа");

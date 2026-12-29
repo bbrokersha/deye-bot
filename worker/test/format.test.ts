@@ -58,6 +58,6 @@ describe("format", () => {
   it("estimates runtime while discharging", () => {
     const text = f.renderBattery(snapshot({}, { dischargePower: 512, chargePower: 0 }), cfg, NOW);
     expect(text).toContain("розряджається, <b>512 Вт</b>");
-    expect(text).toContain("~5 год");
+    expect(text).toContain("~2 год 42 хв"); // above the 20% reserve, 90% of it, at 512 W
   });
 });

@@ -37,6 +37,10 @@ export function batteryFlow(s: Snapshot): BatteryFlow {
 export const storedEnergyKwh = (soc: number, capacityKwh: number) =>
   (capacityKwh * Math.max(0, Math.min(soc, 100))) / 100;
 
+/** Energy above the shutdown level, after inverter losses. */
+export const usableEnergyKwh = (soc: number, capacityKwh: number, minSoc = 0, efficiency = 1) =>
+  Math.max(0, storedEnergyKwh(soc, capacityKwh) - (capacityKwh * minSoc) / 100) * efficiency;
+
 export function hoursUntilEmpty(soc: number, capacityKwh: number, dischargeW: number): number | null {
   return dischargeW > 0 ? (storedEnergyKwh(soc, capacityKwh) * 1000) / dischargeW : null;
 }
